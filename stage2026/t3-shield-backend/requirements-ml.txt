@@ -1,0 +1,10 @@
+# ML / analytics extras — NOT in the production image by default.
+# The analytics core (features, trajectory, profiles, risk, timeline,
+# explanations, CSV export) is pure Python and needs none of this.
+# Install for: training models, Parquet export, running ML detectors.
+#   pip install -r requirements-ml.txt
+scikit-learn==1.6.1
+numpy>=1.26
+pandas>=2.2
+pyarrow>=17.0
+joblib>=1.4
