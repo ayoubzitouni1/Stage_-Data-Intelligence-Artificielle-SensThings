@@ -1,0 +1,303 @@
+\chapter{Présentation de l'organisme d'accueil et contexte du projet}
+\label{chap:contexte}
+
+\section*{Introduction}
+\addcontentsline{toc}{section}{Introduction}
+
+Ce chapitre situe le projet dans son cadre général. Nous présentons d'abord
+l'organisme d'accueil, SensThings, et sa ligne produit T3~Shield. Nous exposons
+ensuite le projet lui-même : son contexte, le fonctionnement général du système et
+l'architecture existante, puis l'étude de l'existant, la problématique, les
+objectifs et les contraintes. Nous concluons par la conduite du projet.
+
+\section{Présentation de l'organisme d'accueil}
+
+\subsection{SensThings}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.30\textwidth]{figures/fig_sensthings_logo_main.png}
+\caption{Logo de l'entreprise SensThings.}
+\label{fig:logo-sensthings}
+\end{figure}
+
+\textbf{SensThings} (figure~\ref{fig:logo-sensthings}) est une jeune entreprise
+marocaine de \emph{deeptech}, créée en 2022 et issue comme \emph{spin-off} de
+l'Université Mohammed~VI Polytechnique (UM6P), via son écosystème
+d'innovation~\cite{sensthings}. Cofondée par M.~Hafid Griguer et M.~Rafiq El Alami,
+elle dispose d'un site industriel à Ben Guérir, d'une antenne dans la région de Rabat
+et d'une usine de production à Skhirat regroupant trois lignes opérationnelles :
+assemblage, programmation système et programmation des terminaux
+mobiles~\cite{industries2026}.
+
+\subsection{Activités de SensThings}
+
+SensThings conçoit, fabrique et déploie des systèmes de sécurité \emph{phygitale}
+combinant matériel embarqué, détection radioélectrique et plateformes logicielles
+cloud. Ses activités se structurent autour de trois axes complémentaires :
+\begin{itemize}
+  \item \textbf{Conception et fabrication de dispositifs embarqués} (capteurs,
+        passerelles, dispositifs de scan) à destination d'institutions publiques et de
+        grands opérateurs ;
+  \item \textbf{Développement de plateformes logicielles cloud} agrégeant les données
+        produites par ces dispositifs et restituant l'information aux utilisateurs ;
+  \item \textbf{Intégration sur le terrain et accompagnement opérationnel} des
+        institutions clientes, depuis la formation des opérateurs jusqu'à la
+        supervision des déploiements à grande échelle.
+\end{itemize}
+
+\subsection{Missions de SensThings}
+
+SensThings se donne pour mission de mettre la \emph{deeptech} marocaine au service de
+la souveraineté et de la sécurité des institutions publiques. Ses engagements
+opérationnels se déclinent comme suit :
+\begin{itemize}
+  \item garantir l'intégrité des processus institutionnels critiques (examens,
+        documents officiels, accès aux infrastructures sensibles) ;
+  \item industrialiser des dispositifs embarqués certifiés selon des standards
+        internationaux, à un coût compatible avec un déploiement à l'échelle
+        nationale ;
+  \item maintenir un effort continu de recherche et développement, notamment vers
+        l'autonomisation complète des dispositifs (intelligence embarquée, isolation
+        des signaux parasites, collecte spectrale à distance) ;
+  \item accompagner les clients institutionnels sur l'ensemble du cycle de vie de la
+        solution, de la spécification fonctionnelle à la mise en production et au
+        support opérationnel.
+\end{itemize}
+
+\subsection{T3 Shield : l'appareil de détection des signaux suspects}
+
+\textbf{T3 Shield} est l'appareil de détection radiofréquence en temps réel conçu par
+SensThings ; c'est lui qui produit les signaux que la plateforme objet de ce rapport
+exploite~\cite{t3platform,mwn2026}. Il s'inscrit dans la gamme propriétaire
+\textbf{T3} (\emph{Trust, Track and Trace}) que l'entreprise dédie à la traçabilité
+et à la sécurisation des environnements sensibles.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.60\textwidth]{figures/fig_t3shield_antennes.png}
+\caption{Système d'antennes du produit T3 Shield. Source : SensThings~\cite{mwn2026}.}
+\label{fig:t3shield-antennes}
+\end{figure}
+
+Fondé sur un système d'antennes à haut et faible gain, T3 Shield
+(figure~\ref{fig:t3shield-antennes}) détecte les communications sans fil (téléphonie
+mobile, WiFi, Bluetooth) dans des environnements à enjeu critique : salles de
+réunions stratégiques, centres de commandement, infrastructures sensibles et,
+surtout, centres d'examens. Porté par un opérateur de terrain, l'appareil scanne une
+salle, identifie la table d'où provient un signal actif et remonte le résultat. En
+avril 2026, ces systèmes ont obtenu une certification internationale délivrée par BTL
+Inc. selon la norme \emph{ANSI/IEEE Std~149}, qui valide la performance des antennes
+et des capteurs électromagnétiques pour des usages de sécurité
+critique~\cite{mwn2026}.
+
+Pour le baccalauréat 2026, SensThings prévoit le déploiement de près de
+\textbf{2\,000 unités} T3 Shield à travers l'ensemble des \textbf{12 régions du
+Royaume}, en partenariat avec le Ministère de l'Éducation Nationale, du Préscolaire
+et des Sports~\cite{industries2026}. C'est précisément l'exploitation à grande
+échelle des signaux remontés par ce parc d'appareils qui constitue le contexte
+opérationnel direct du présent projet.
+
+\section{Présentation du projet T3-Shield}
+
+\subsection{Contexte}
+
+La plateforme cloud \tsh{} centralise les données remontées par les dispositifs de
+terrain : analyses radiofréquence (générales et individuelles), signaux de vie
+(\emph{heartbeats}) portant l'état matériel et applicatif des appareils, et
+référentiels organisationnels. Cette centralisation, à elle seule, ne suffit
+toutefois pas : à l'échelle de 2\,000 dispositifs, la masse de télémétrie dépasse ce
+qu'un opérateur humain peut surveiller. Un appareil qui cesse d'émettre, une batterie
+qui chute anormalement, un capteur en défaut, un vérificateur immobile depuis un
+quart d'heure ou un comportement de déplacement inhabituel doivent être détectés par
+le système lui-même, sans attendre qu'un superviseur le remarque.
+
+Le présent projet de fin d'année porte sur la conception et le développement de la
+\textbf{couche d'intelligence analytique} de la plateforme : un moteur de détection
+d'anomalies à base de règles, une plateforme d'\emph{analytics} comportementale
+(extraction de caractéristiques, profils statistiques, score de risque), une couche
+d'apprentissage automatique pour la détection de nouveauté, une brique
+d'explicabilité des alertes, ainsi que la diffusion temps réel de ces signaux vers
+les tableaux de bord des superviseurs.
+
+\subsection{Fonctionnement général du système}
+
+La figure~\ref{fig:flux-global} résume le fonctionnement global : la télémétrie des
+dispositifs entre par l'API d'ingestion, est persistée dans MongoDB, puis consommée
+par le worker qui exécute le moteur d'anomalies et le pipeline analytique. Les
+anomalies et scores produits sont persistés, publiés sur Redis et diffusés en temps
+réel vers les tableaux de bord des superviseurs.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  node distance=0.5cm,
+  b/.style={draw=t3blue, thick, fill=t3blue!8, rounded corners=3pt,
+            minimum width=4.6cm, minimum height=0.8cm, align=center},
+  g/.style={draw=t3green, thick, fill=t3green!8, rounded corners=3pt,
+            minimum width=4.6cm, minimum height=0.8cm, align=center},
+  o/.style={draw=t3orange, thick, fill=t3orange!8, rounded corners=3pt,
+            minimum width=4.6cm, minimum height=0.8cm, align=center},
+  arr/.style={-{Stealth}, thick}
+]
+\node[b] (dev)  {Dispositifs IoT T3-Shield\\(heartbeats, analyses RF)};
+\node[b, below=of dev] (ing)  {API d'ingestion (FastAPI)};
+\node[g, below=of ing] (db)   {Backend --- MongoDB (persistance)};
+\node[o, below=of db] (ana)  {Worker : moteur d'anomalies\\+ pipeline analytics / IA};
+\node[o, below=of ana] (risk) {Moteur de risque (score 0--100)\\+ explications};
+\node[g, below=of risk] (rt)  {Redis Pub/Sub $\rightarrow$ serveur WebSocket};
+\node[b, below=of rt] (dash) {Tableaux de bord superviseurs\\(alertes temps réel)};
+\draw[arr] (dev)  -- (ing);
+\draw[arr] (ing)  -- (db);
+\draw[arr] (db)   -- (ana);
+\draw[arr] (ana)  -- (risk);
+\draw[arr] (risk) -- (rt);
+\draw[arr] (rt)   -- (dash);
+\end{tikzpicture}
+\caption{Fonctionnement général de la plateforme \tsh{} : de l'ingestion IoT aux alertes temps réel.}
+\label{fig:flux-global}
+\end{figure}
+
+\subsection{Architecture existante}
+
+Le backend existant s'exécute en quatre services issus d'une même base de code et
+d'une même image Docker : l'\textbf{API d'ingestion} (réception de la télémétrie des
+dispositifs), l'\textbf{API du tableau de bord} (consultation et administration), le
+\textbf{serveur WebSocket} (diffusion temps réel) et le \textbf{worker} (traitements
+de fond). La persistance est assurée par MongoDB et la diffusion par Redis
+\emph{pub/sub}. La couche d'intelligence développée dans ce projet s'insère
+principalement dans le worker (moteur d'anomalies et pipeline analytique) et dans
+l'API du tableau de bord (exposition des anomalies, risques, profils et
+chronologies).
+
+\section{Étude de l'existant}
+
+Avant ce travail, la plateforme se limitait à la collecte et à la restitution brute
+des données. Cette approche présente plusieurs limites structurelles :
+
+\paragraph{Une surveillance purement manuelle.}
+L'état du parc (connectivité, batterie, capteurs) n'était perceptible qu'en
+consultant les écrans de santé : aucune détection automatique ne signalait un
+appareil silencieux, un capteur défaillant ou une donnée incohérente.
+
+\paragraph{Aucune notion de comportement.}
+Les heartbeats étaient stockés puis affichés, sans mémoire du comportement habituel
+de chaque appareil : impossible de distinguer une valeur inhabituelle \emph{pour ce
+dispositif} d'une valeur globalement normale.
+
+\paragraph{Aucune synthèse du risque.}
+Un superviseur devait interpréter lui-même une succession d'événements bruts ; aucun
+indicateur agrégé ne hiérarchisait les appareils à surveiller en priorité.
+
+\paragraph{Des alertes non explicables.}
+En l'absence de mécanisme d'attribution, toute alerte automatique aurait été une
+« boîte noire », difficile à faire accepter dans un contexte institutionnel où chaque
+décision doit être justifiable.
+
+\section{Problématique}
+
+Ce constat soulève les questions auxquelles ce projet répond : comment détecter
+automatiquement les situations anormales d'un parc hétérogène sans noyer les
+superviseurs sous les faux positifs ? Comment apprendre le comportement \emph{propre}
+à chaque appareil avec une mémoire bornée ? Comment combiner des règles
+déterministes et des modèles d'apprentissage automatique sans double comptage ni
+perte de contrôle ? Et comment garantir que chaque alerte reste explicable et
+auditable dans un contexte institutionnel ?
+
+\section{Objectifs du projet}
+
+\subsection{Objectif général}
+
+Doter la plateforme \tsh{} d'un système intelligent de détection d'anomalies,
+capable de surveiller automatiquement le parc de dispositifs, de hiérarchiser le
+risque par appareil et d'expliquer chaque alerte, le tout intégré au backend de
+production et diffusé en temps réel.
+
+\subsection{Objectifs spécifiques}
+
+\begin{itemize}
+  \item \textbf{Détection déterministe} : concevoir un moteur de règles couvrant la
+        connectivité, le mouvement, les zones, la qualité des données et le
+        comportement, avec des seuils explicites et une maîtrise du bruit
+        (anti-spam, épisodes) ;
+  \item \textbf{Analytique comportementale} : extraire en continu un vecteur de
+        caractéristiques par événement, construire un profil statistique par appareil
+        et calculer un score de risque agrégé de 0 à 100 ;
+  \item \textbf{Apprentissage automatique} : intégrer des modèles de détection de
+        nouveauté (Isolation Forest, LOF, One-Class SVM, auto-encodeur) en
+        complément des règles, sans jamais dégrader le socle déterministe ;
+  \item \textbf{Explicabilité} : accompagner chaque anomalie d'une explication
+        factuelle (règle déclenchée, écarts au profil de l'appareil) ;
+  \item \textbf{Temps réel} : diffuser anomalies et scores vers les tableaux de bord
+        via le canal WebSocket existant, avec un cloisonnement strict par client et
+        par périmètre organisationnel ;
+  \item \textbf{Testabilité} : valider chaque règle par des scénarios rejouables et
+        étiquetés, et distinguer explicitement ce qui repose sur des données réelles
+        de ce qui repose sur des données simulées.
+\end{itemize}
+
+\section{Contraintes du projet}
+
+\begin{itemize}
+  \item \textbf{Isolation multi-locataire} : chaque lecture et chaque écriture doit
+        être bornée au client extrait du jeton d'authentification et au sous-arbre
+        organisationnel de l'utilisateur ;
+  \item \textbf{Robustesse} : une règle cassée, un modèle défaillant ou un échec de
+        publication ne doivent jamais interrompre le pipeline de traitement ;
+  \item \textbf{Mémoire bornée} : le système doit fonctionner en continu sur des
+        milliers d'appareils sans croissance mémoire non maîtrisée ;
+  \item \textbf{Continuité de service} : le traitement doit reprendre après
+        redémarrage sans perdre ni rejouer de télémétrie ;
+  \item \textbf{Réversibilité} : chaque étage (moteur, analytics, ML) doit pouvoir
+        être désactivé par configuration, sans redéploiement ;
+  \item \textbf{Données firmware} : le positionnement continu n'étant pas encore
+        émis par le matériel, la conception doit fonctionner dès aujourd'hui sur les
+        heartbeats et s'activer automatiquement à l'arrivée de la position.
+\end{itemize}
+
+\section{Conduite du projet}
+
+\subsection{Méthodologie}
+
+Le projet a été conduit selon la méthode agile \textbf{Scrum}, en cohérence avec la
+pratique de l'équipe technique de SensThings : cycles courts, points d'inspection
+fréquents et adaptation continue. Le backlog produit et le suivi des sprints ont été
+gérés dans Jira : chaque incrément est décliné en tickets suivis de bout en bout sur
+un tableau de sprint, du \emph{To Do} au \emph{Done}.
+
+\subsection{Organisation du travail}
+
+Le backlog a été découpé en incréments livrables : moteur de règles, architecture
+hexagonale, pipeline analytics, couche ML, explicabilité, simulateur et scénarios,
+exposition API et diffusion temps réel. Chaque incrément a été développé sur une
+branche courte, revu par \emph{pull request}, testé puis fusionné ; l'intégration
+continue construit et publie l'image à chaque fusion.
+
+\subsection{Phases du projet}
+
+\begin{enumerate}
+  \item \textbf{Analyse et conception} : étude de l'existant, recensement des
+        besoins de surveillance, conception de l'architecture hexagonale du moteur
+        d'anomalies et du modèle de données ;
+  \item \textbf{Moteur de règles} : implémentation des 13 règles déterministes, de la
+        gestion d'état par appareil et des mécanismes anti-bruit ;
+  \item \textbf{Plateforme analytics} : extraction de caractéristiques, profils
+        comportementaux, moteur de risque, chronologie et trajectoires ;
+  \item \textbf{Couche ML et explicabilité} : modèles de détection de nouveauté,
+        calibration des scores, entraînement hors ligne, explications par écarts au
+        profil ;
+  \item \textbf{Intégration et validation} : branchement au worker de production,
+        exposition API, diffusion temps réel, simulateur de trafic, scénarios
+        étiquetés et suite de tests automatisés.
+\end{enumerate}
+
+\section*{Conclusion}
+\addcontentsline{toc}{section}{Conclusion}
+
+Ce chapitre a posé le cadre du projet : une entreprise \emph{deeptech} marocaine dont
+le dispositif T3~Shield équipe la surveillance des examens nationaux, une plateforme
+cloud qui centralisait déjà la télémétrie mais ne l'interprétait pas, et un besoin
+clair d'une couche d'intelligence capable de détecter, scorer et expliquer les
+situations anormales. Le chapitre suivant traduit ce besoin en une analyse
+fonctionnelle et une conception détaillées.

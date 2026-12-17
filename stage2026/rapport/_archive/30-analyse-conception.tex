@@ -1,0 +1,199 @@
+\chapter{Analyse et conception}
+\label{chap:analyse}
+
+\section*{Introduction}
+\addcontentsline{toc}{section}{Introduction}
+
+Ce chapitre transforme les besoins identifiés au chapitre précédent en une solution
+conçue : il recense les exigences fonctionnelles et non fonctionnelles de la couche
+d'intelligence, identifie les acteurs, présente l'architecture générale de la
+plateforme dans laquelle cette couche s'insère, puis le modèle de données qui la
+structure.
+
+\section{Analyse des besoins fonctionnels}
+
+\subsection{Détection d'anomalies}
+Le système doit détecter automatiquement les situations anormales du parc :
+appareil hors ligne, perte de signal, données manquantes, immobilité ou vitesse
+anormale, sortie de zone autorisée, entrée en zone interdite, capteur défaillant,
+incohérence de données, batterie faible et comportement inhabituel. Chaque anomalie
+porte une famille, un niveau de gravité, un message et des détails factuels.
+
+\subsection{Profil comportemental et score de risque}
+Le système doit apprendre le comportement habituel de chaque appareil (moyennes et
+écarts-types de ses caractéristiques) et calculer en continu un score de risque de 0
+à 100, décomposé en trois composantes (règles, ML, profil) et traduit en quatre
+niveaux (\emph{normal}, \emph{elevated}, \emph{high}, \emph{critical}).
+
+\subsection{Apprentissage automatique}
+Le système doit pouvoir intégrer des modèles de détection de nouveauté entraînés hors
+ligne, les faire coexister avec les règles sans double comptage, et se dégrader
+proprement (mode « règles seules ») si les modèles sont absents ou défaillants.
+
+\subsection{Explicabilité}
+Chaque anomalie doit être accompagnée d'une explication : la règle et ses seuils, et
+les écarts entre les valeurs observées et les habitudes de l'appareil.
+
+\subsection{Restitution et temps réel}
+Les anomalies, scores de risque, profils et chronologies doivent être exposés par
+l'API du tableau de bord (avec pagination, filtres et contrôle d'accès) et diffusés
+en temps réel vers les superviseurs concernés via le canal WebSocket existant.
+
+\subsection{Cycle de vie et auditabilité}
+Une anomalie suit le cycle \texttt{open} $\rightarrow$ \texttt{acknowledged}
+$\rightarrow$ \texttt{resolved} ; chaque transition est journalisée dans le registre
+d'audit avec l'identité du superviseur.
+
+\section{Analyse des besoins non fonctionnels}
+
+\begin{itemize}
+  \item \textbf{Isolation multi-locataire} : chaque lecture et chaque écriture est
+        bornée au \texttt{client\_id} extrait du jeton et au sous-arbre
+        organisationnel de l'utilisateur ;
+  \item \textbf{Robustesse} : une règle cassée, un modèle ML défaillant ou un échec
+        de publication ne doivent jamais interrompre le pipeline (isolation des
+        défaillances par construction) ;
+  \item \textbf{Mémoire bornée} : fenêtres glissantes (500 événements, 200 vitesses),
+        profils en $O(1)$ mémoire par caractéristique (Welford), chronologies et
+        trajectoires plafonnées ;
+  \item \textbf{Idempotence et reprise} : curseurs durables pour ne jamais rejouer ni
+        perdre de télémétrie entre deux exécutions du worker ;
+  \item \textbf{Testabilité} : c\oe{}ur métier pur, exécutable sans MongoDB ni Redis, et
+        scénarios de validation rejouables et étiquetés ;
+  \item \textbf{Réversibilité} : commutateurs de configuration
+        (\texttt{ANOMALY\_ENGINE\_ENABLED}, \texttt{ANALYTICS\_ENABLED},
+        \texttt{ANOMALY\_ML\_MODELS\_DIR}) permettant de désactiver chaque étage sans
+        redéploiement.
+\end{itemize}
+
+\section{Acteurs concernés}
+
+\begin{itemize}
+  \item \textbf{Vérificateur} : opérateur de terrain portant le dispositif ; il est
+        la \emph{source} de la télémétrie (heartbeats, analyses) mais n'accède pas
+        aux anomalies ;
+  \item \textbf{Superviseur} : consulte les anomalies, scores de risque, profils et
+        chronologies de son sous-arbre organisationnel ; accuse réception et résout
+        les anomalies ;
+  \item \textbf{Client (administrateur du locataire)} : supervise l'ensemble de son
+        périmètre et administre les référentiels ;
+  \item \textbf{Superadministrateur et opérateur de support (SensThings)} :
+        administrent la plateforme, surveillent la santé du parc et exploitent les
+        détails techniques ;
+  \item \textbf{Dispositif T3-Shield} : acteur non humain produisant heartbeats et
+        analyses via l'API d'ingestion.
+\end{itemize}
+
+\section{Architecture générale de la plateforme}
+\label{sec:archi-generale}
+
+La plateforme \tsh{} est un backend en quatre services issus d'une même base de code
+et d'une même image Docker : l'\textbf{API d'ingestion} (réception de la télémétrie
+des dispositifs), l'\textbf{API du tableau de bord} (consultation et
+administration), le \textbf{serveur WebSocket} (diffusion temps réel) et le
+\textbf{worker} (traitements de fond). La couche d'intelligence développée dans ce
+projet s'insère principalement dans le worker (moteur d'anomalies et pipeline
+analytique) et dans l'API du tableau de bord (exposition des anomalies, risques,
+profils et chronologies). La figure~\ref{fig:archi-globale} présente le flux global.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  node distance=0.55cm,
+  b/.style={draw=t3blue, thick, fill=t3blue!8, rounded corners=3pt,
+            minimum width=4.6cm, minimum height=0.85cm, align=center},
+  g/.style={draw=t3green, thick, fill=t3green!8, rounded corners=3pt,
+            minimum width=4.6cm, minimum height=0.85cm, align=center},
+  o/.style={draw=t3orange, thick, fill=t3orange!8, rounded corners=3pt,
+            minimum width=4.6cm, minimum height=0.85cm, align=center},
+  arr/.style={-{Stealth}, thick}
+]
+\node[b] (dev)  {Dispositifs IoT T3-Shield\\(heartbeats, analyses RF)};
+\node[b, below=of dev] (ing)  {API d'ingestion (FastAPI)};
+\node[g, below=of ing] (db)   {Backend --- MongoDB (persistance)};
+\node[o, below=of db] (ana)  {Worker : moteur d'anomalies\\+ pipeline analytics / IA};
+\node[o, below=of ana] (risk) {Moteur de risque (score 0--100)\\+ explications};
+\node[g, below=of risk] (rt)  {Redis Pub/Sub $\rightarrow$ serveur WebSocket};
+\node[b, below=of rt] (dash) {Tableaux de bord superviseurs\\(alertes temps réel)};
+\draw[arr] (dev)  -- (ing);
+\draw[arr] (ing)  -- (db);
+\draw[arr] (db)   -- (ana);
+\draw[arr] (ana)  -- (risk);
+\draw[arr] (risk) -- (rt);
+\draw[arr] (rt)   -- (dash);
+\end{tikzpicture}
+\caption{Flux global de la plateforme \tsh{} : de l'ingestion IoT aux alertes temps réel}
+\label{fig:archi-globale}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  svc/.style={draw=t3blue, thick, fill=t3blue!8, rounded corners=3pt,
+              minimum width=3.3cm, minimum height=1.15cm, align=center},
+  store/.style={draw=t3gray, thick, fill=t3gray!10, rounded corners=3pt,
+                minimum width=2.9cm, minimum height=0.9cm, align=center},
+  shared/.style={draw=t3green, thick, fill=t3green!8, rounded corners=6pt,
+                 minimum width=13.4cm, minimum height=1.2cm, align=center, text width=12.8cm},
+  arr/.style={{Stealth}-{Stealth}, thick, t3gray}
+]
+\node[svc] (i) at (0,0)    {\texttt{main\_ingestion}\\API d'ingestion};
+\node[svc] (d) at (3.5,0)  {\texttt{main\_dashboard}\\API tableau de bord};
+\node[svc] (w) at (7.0,0)  {\texttt{main\_websocket}\\Serveur WebSocket};
+\node[svc] (k) at (10.5,0) {\texttt{main\_worker}\\4 jobs périodiques};
+\node[shared] (code) at (5.25,-1.85) {Base de code partagée : \texttt{models} (Beanie) $\cdot$ \texttt{schemas} (Pydantic) $\cdot$ \texttt{services} $\cdot$ \texttt{repositories} --- une seule image Docker};
+\node[store] (m) at (2.6,-3.3)  {MongoDB\\(\emph{replica set})};
+\node[store] (r) at (8.5,-3.3)  {Redis\\(cache $\cdot$ pub/sub)};
+\draw[arr] (code) -- (m);
+\draw[arr] (code) -- (r);
+\foreach \s in {i,d,w,k}{\draw[-{Stealth}, thick, t3gray] (\s.south) -- (\s.south |- code.north);}
+\end{tikzpicture}
+\caption{Architecture backend : quatre services spécialisés issus d'une base de code unique}
+\label{fig:archi-backend}
+\end{figure}
+
+\section{Modèle de données}
+
+La couche d'intelligence introduit ou exploite les collections MongoDB suivantes
+(toutes multi-locataires, \texttt{client\_id} en première clé d'index composé) :
+
+\begin{table}[H]
+\centering
+\caption{Collections MongoDB de la couche d'intelligence}
+\label{tab:collections}
+\small
+\begin{tabular}{@{}llp{7.6cm}@{}}
+\toprule
+\textbf{Collection} & \textbf{Document} & \textbf{Contenu} \\
+\midrule
+\texttt{device\_heartbeats} & \texttt{DeviceHeartbeat} & Télémétrie brute des dispositifs (statuts, batterie, ressources, position optionnelle) --- source du moteur \\
+\texttt{zones} & \texttt{Zone} & Polygones autorisés/interdits ($\geq 3$ sommets, mètres), rattachés à un client et optionnellement à une unité \\
+\texttt{anomalies} & \texttt{Anomaly} & Anomalies détectées : règle, famille, gravité, message, détails, statut (\texttt{open/acknowledged/resolved}), accusé de réception \\
+\texttt{behavior\_profiles} & \texttt{BehaviorProfileDoc} & Profil Welford par appareil : \texttt{\{count, mean, m2\}} par caractéristique, nombre d'événements, première/dernière observation \\
+\texttt{device\_risk} & \texttt{DeviceRisk} & Instantané du score de risque : score, niveau, trois composantes, anomalies actives, écarts dominants, scores ML \\
+\texttt{worker\_state} & \texttt{WorkerState} & Curseurs durables des workers (dont \texttt{anomaly\_engine}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Le domaine du moteur manipule quant à lui des objets purs, indépendants du stockage :
+\texttt{TelemetryEvent} (événement de télémétrie normalisé, incluant le contrat de
+position \texttt{\{x, y\}} en mètres), \texttt{AnomalyEvent} (anomalie détectée),
+\texttt{ZoneDef} (zone géométrique) et \texttt{Severity} (énumération ordonnée
+\texttt{low} $<$ \texttt{medium} $<$ \texttt{high} $<$ \texttt{critical}). La
+conversion entre domaine et persistance est confinée dans un module de pont unique
+(\texttt{anomaly\_bridge.py}), conformément à l'architecture hexagonale détaillée au
+chapitre~\ref{chap:anomalies}.
+
+\section*{Conclusion}
+\addcontentsline{toc}{section}{Conclusion}
+
+L'analyse a produit un jeu d'exigences vérifiables --- détection, profilage, risque,
+explicabilité, temps réel --- et des contraintes structurantes : isolation
+multi-locataire, robustesse par isolation des défaillances, mémoire bornée et
+testabilité sans infrastructure. La conception y répond par une insertion propre dans
+l'architecture quatre services existante et par un domaine pur séparé de la
+persistance. Le chapitre suivant présente l'outillage technique retenu pour cette
+mise en \oe{}uvre.

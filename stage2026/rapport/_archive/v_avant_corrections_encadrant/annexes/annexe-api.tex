@@ -1,0 +1,172 @@
+\chapter{Inventaire des interfaces de programmation}
+\label{annexe:api}
+
+Cette annexe recense l'ensemble des routes réellement exposées par les trois
+services HTTP de la plateforme, ainsi qu'un exemple de charge utile temps réel. Les
+routes du tableau de bord sont protégées par permission et bornées au client et au
+sous-arbre organisationnel de l'utilisateur.
+
+\section{API d'ingestion}
+
+{\footnotesize
+\begin{longtable}{@{}L{1.6cm}L{3.4cm}L{9.2cm}@{}}
+\caption{Routes de l'API d'ingestion (préfixe \texttt{/api/v1/ingest}).}
+\label{tab:api-ingestion}\\
+\toprule
+\textbf{Méthode} & \textbf{Endpoint} & \textbf{Description} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Méthode} & \textbf{Endpoint} & \textbf{Description} \\
+\midrule
+\endhead
+POST & \texttt{/auth/login} & Connexion des vérificateurs (application mobile), limitée en débit \\
+POST & \texttt{/heartbeat} & Réception d'un signal de vie ; persiste, met à jour le cache, publie \texttt{device.online} \\
+POST & \texttt{/general} & Analyse générale d'une salle ; résout/crée la session, publie \texttt{analysis.new} \\
+POST & \texttt{/individual} & Analyses individuelles (par table) rattachées à une analyse générale \\
+POST & \texttt{/device-setup} & Association appareil $\leftrightarrow$ centre du vérificateur (+ version firmware) \\
+GET & \texttt{/config} & Référentiels pour l'application mobile (unités, examens, motifs, types, opérateurs) \\
+GET & \texttt{/session} & Lecture d'une session de salle \\
+GET & \texttt{/app-settings} & Paramètres de l'application mobile (fusion défauts + client) \\
+GET & \texttt{/health} & Sonde de santé du service \\
+GET & \texttt{/metrics}\textsuperscript{*} & Exposition Prometheus (\textsuperscript{*}hors préfixe) \\
+\bottomrule
+\end{longtable}
+}
+
+\section{API du tableau de bord}
+
+{\footnotesize
+\begin{longtable}{@{}L{1.7cm}L{5.0cm}L{7.5cm}@{}}
+\caption{Routes de l'API du tableau de bord (préfixe \texttt{/api/v1}).}
+\label{tab:api-dashboard}\\
+\toprule
+\textbf{Méthode} & \textbf{Endpoint} & \textbf{Description} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Méthode} & \textbf{Endpoint} & \textbf{Description} \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r}{\footnotesize\itshape suite page suivante}\\
+\endfoot
+\bottomrule
+\endlastfoot
+\multicolumn{3}{@{}l}{\emph{Authentification}} \\
+POST & \texttt{/auth/login} & Connexion mot de passe ; enclenche le parcours MFA (TOTP) \\
+POST & \texttt{/auth/mfa/verify} & Vérification du code TOTP (session MFA de 300 s) \\
+POST & \texttt{/auth/refresh} & Rotation du jeton de rafraîchissement (usage unique) \\
+POST & \texttt{/auth/logout} & Déconnexion et purge des cookies \\
+GET & \texttt{/auth/me} & Profil, rôle et permissions de l'utilisateur courant \\
+POST & \texttt{/auth/impersonate} & Superadmin : agir au nom d'un client \\
+POST & \texttt{/auth/stop-impersonate} & Fin d'impersonation \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Anomalies et analytique (couche développée dans ce projet)}} \\
+GET & \texttt{/anomalies/rules} & Catalogue statique des 13 règles \\
+GET & \texttt{/anomalies} & Liste paginée et filtrée (appareil, unité, gravité, statut, famille, dates) \\
+PATCH & \texttt{/anomalies/\{id\}} & Accusé de réception / résolution (journal d'audit) \\
+GET & \texttt{/analytics/risk} & Instantanés de risque, du plus élevé au plus faible \\
+GET & \texttt{/analytics/risk/\{device\}} & Décomposition complète du risque d'un appareil \\
+GET & \texttt{/analytics/profile/\{device\}} & Profil comportemental (baselines par caractéristique) \\
+GET & \texttt{/analytics/timeline/\{device\}} & Chronologie fusionnée (heartbeats + anomalies + explications) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Analyses}} \\
+GET & \texttt{/analyses/} & Liste paginée et filtrée des analyses \\
+GET & \texttt{/analyses/\{id\}} & Détail d'une analyse générale \\
+GET & \texttt{/analyses/\{id\}/individuals} & Analyses individuelles rattachées \\
+GET & \texttt{/analyses/\{id\}/dependencies} & Impact d'une suppression \\
+DELETE & \texttt{/analyses/\{id\}} & Suppression en cascade \\
+DELETE & \texttt{/analyses/\{id\}/individuals/\{iid\}} & Suppression d'une analyse individuelle \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Statistiques}} \\
+GET & \texttt{/stats} & Statistiques agrégées multicritères (cache Redis) \\
+GET & \texttt{/stats/minister-kpis} & Alias des indicateurs ministériels \\
+GET & \texttt{/stats/utilization/export} & Export de l'utilisation des centres \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Appareils et mobilité}} \\
+GET & \texttt{/devices/status} & Compteurs total / en ligne / dysfonctionnement / hors ligne \\
+GET & \texttt{/devices/} & Liste paginée avec recherche multichamps \\
+GET & \texttt{/devices/\{id\}} & Détail d'un appareil \\
+GET & \texttt{/devices/\{id\}/heartbeats} & Historique des heartbeats \\
+GET & \texttt{/devices/export} & Export Excel du parc \\
+GET & \texttt{/devices/heartbeats/export} & Export des heartbeats (tous appareils) \\
+GET & \texttt{/devices/\{id\}/heartbeats/export} & Export des heartbeats (un appareil) \\
+CRUD & \texttt{/devices/\ldots} & Création, mise à jour, dépendances, suppression \\
+GET & \texttt{/devices/mobility/summary} & Synthèse de mobilité par fenêtres de 30 min \\
+GET & \texttt{/devices/mobility/timeline} & Chronologie de mobilité \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Référentiels (examens, créneaux, unités, motifs de salles)}} \\
+CRUD & \texttt{/exams\ldots} & CRUD examens + dépendances (6 routes) \\
+CRUD & \texttt{/exams/\{id\}/slots\ldots} & CRUD créneaux + centres + import/export Excel (11 routes) \\
+CRUD & \texttt{/org-units\ldots} & Arbre organisationnel, CRUD + dépendances (6 routes) \\
+CRUD & \texttt{/classroom-patterns\ldots} & Motifs de nommage des salles (4 routes) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Comptes et administration}} \\
+CRUD & \texttt{/users\ldots} & CRUD superviseurs + réinitialisation MFA (7 routes) \\
+CRUD & \texttt{/verificators\ldots} & CRUD vérificateurs (6 routes) \\
+CRUD & \texttt{/clients\ldots} & CRUD locataires + import/export d'appareils par client (8 routes) \\
+GET & \texttt{/roles/} & Liste des rôles et permissions \\
+CRUD & \texttt{/app-settings\ldots} & Paramètres applicatifs du locataire (4 routes) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Opérations Excel transverses}} \\
+GET & \texttt{/\{entity\}/template} & Modèle Excel d'import (fr/en/ar) \\
+POST & \texttt{/\{entity\}/import} & Imports en masse (examens, unités, appareils, utilisateurs, vérificateurs) \\
+GET & \texttt{/\{entity\}/export} & Exports filtrés (examens, utilisateurs, vérificateurs) \\
+GET & \texttt{/reports/export} & Export des analyses (XLSX en flux) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Notifications et audit}} \\
+GET & \texttt{/notifications/} & Notifications de l'utilisateur (paginées, filtre non-lues) \\
+GET & \texttt{/notifications/unread-count} & Compteur de non-lues \\
+PATCH & \texttt{/notifications/\{id\}/read} & Marquage lu \\
+POST & \texttt{/notifications/read-all} & Tout marquer lu \\
+GET & \texttt{/audit-logs/} & Journal d'audit (lecture seule, recherche multicritère) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Infrastructure}} \\
+GET & \texttt{/health} & Sonde de santé \\
+GET & \texttt{/metrics}\textsuperscript{*} & Exposition Prometheus (\textsuperscript{*}hors préfixe) \\
+GET & \texttt{/}\textsuperscript{*} & Interface superviseur autonome (HTML embarqué) \\
+\end{longtable}
+}
+
+\section{Serveur WebSocket}
+
+\begin{table}[H]
+\centering
+\caption{Routes du serveur WebSocket.}
+\label{tab:api-ws}
+\small
+\begin{tabular}{@{}llp{7.4cm}@{}}
+\toprule
+\textbf{Méthode} & \textbf{Endpoint} & \textbf{Description} \\
+\midrule
+WS & \texttt{/ws/analyses} & Unique point de connexion temps réel (JWT requis) \\
+GET & \texttt{/ws/health} & Sonde de santé \\
+GET & \texttt{/metrics} & Exposition Prometheus \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Exemple d'événement temps réel}
+
+\begin{lstlisting}[caption={Structure d'un événement \texttt{device.anomaly} publié sur Redis et diffusé par WebSocket (champs exacts du code).}, label={lst:json-anomaly}]
+{
+  "type": "device.anomaly",
+  "data": {
+    "anomaly_id": "...",
+    "device_id": "SIM-BATTERY-194940",
+    "org_unit_id": "ctr-001",
+    "rule_id": "LOW_BATTERY",
+    "category": "data_quality",
+    "severity": "low",
+    "title": "Batterie faible",
+    "message": "Batterie à 12% (seuil 15%)",
+    "detected_at": "2026-08-20T19:50:12",
+    "details": {
+      "battery": 12,
+      "threshold": 15,
+      "explanation": "Batterie à 12% (seuil 15%)"
+    }
+  }
+}
+\end{lstlisting}

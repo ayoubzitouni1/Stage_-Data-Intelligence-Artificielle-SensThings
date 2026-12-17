@@ -1,0 +1,230 @@
+\chapter{Tests, résultats, difficultés et perspectives}
+\label{chap:tests}
+
+\section*{Introduction}
+\addcontentsline{toc}{section}{Introduction}
+
+Ce dernier chapitre technique présente la stratégie de validation et ses résultats,
+les difficultés rencontrées et leur résolution, puis dresse honnêtement les limites
+du travail avant d'en tracer les perspectives.
+
+\section{Stratégie de tests}
+
+L'architecture hexagonale rend le c\oe{}ur métier testable sans aucune infrastructure :
+la suite s'exécute intégralement \textbf{sans MongoDB ni Redis}, grâce aux
+adaptateurs en mémoire. Elle se compose de \textbf{57 fonctions de test} réparties en
+9 fichiers (60 éléments collectés après expansion du paramétrage sur les 4 modèles
+ML ; 59 exécutés par défaut, le test d'intégration ne s'activant qu'en présence des
+services démarrés).
+
+\begin{table}[H]
+\centering
+\caption{Inventaire de la suite de tests (comptes exacts du dépôt)}
+\label{tab:tests}
+\footnotesize
+\begin{tabular}{@{}L{4.6cm}cL{2.1cm}L{6.6cm}@{}}
+\toprule
+\textbf{Fichier} & \textbf{Tests} & \textbf{Type} & \textbf{Couverture} \\
+\midrule
+\texttt{test\_anomaly\_rules.py} & 23 & Unitaire & Les 13 règles : déclenchement, épisodes, cooldowns, zones par unité, réinitialisation d'état \\
+\texttt{test\_analytics\_profile\_risk.py} & 8 & Unitaire & Welford vs calcul batch, écarts, sérialisation du profil, niveaux et décroissance du risque, plafond à 100, attribution ML sans double comptage \\
+\texttt{test\_analytics\_pipeline.py} & 7 & Intégration (pur) & Pipeline complet : artefacts, explication avec baseline, transition de niveau, sweep, export CSV, coupure de trajectoire \\
+\texttt{test\_analytics\_ml.py} & 6\textsuperscript{*} & ML & Discrimination des 4 modèles, aller-retour de sérialisation, adaptateur-règle, abstention à froid, forme des métriques \\
+\texttt{test\_anomaly\_geometry.py} & 5 & Unitaire & Distance, vitesse, cap, différence angulaire, point-dans-polygone \\
+\texttt{test\_analytics\_features.py} & 4 & Unitaire & Ordre et taille du vecteur, mouvement, zones, valeurs manquantes \\
+\texttt{test\_anomaly\_repository.py} & 2 & Unitaire & Filtres/pagination et mise à jour de statut \\
+\texttt{test\_anomaly\_scenarios.py} & 1 & Acceptation & Les 14 scénarios étiquetés doivent déclencher \emph{exactement} leurs règles attendues \\
+\texttt{test\_api\_e2e.py} & 1 & Intégration & Fumée bout-en-bout contre les services démarrés (auth, ingestion, WebSocket, historique, stats) \\
+\midrule
+\textbf{Total} & \textbf{57} & & 60 éléments collectés (paramétrage $\times 4$ modèles) \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+{\footnotesize \textsuperscript{*}~ignorés proprement si scikit-learn est absent (\texttt{importorskip}).}
+\end{table}
+
+\subsection{Les scénarios étiquetés comme contrat}
+
+Les 14 scénarios de démonstration (patrouille normale, hors ligne, perte de signal,
+immobilité, vitesse, saut de position, virage brutal, sortie de zone, zone interdite,
+capteur défaillant, batterie faible, incohérence, données manquantes, comportement
+inhabituel) constituent le \emph{test d'acceptation} du moteur : chaque scénario
+doit déclencher exactement l'ensemble de règles attendu --- ni plus, ni moins. Toute
+modification de seuil qui casse ce contrat fait échouer la suite avant d'atteindre la
+démonstration ou la production. Le rejoueur de scénarios reproduit la même validation
+de bout en bout contre l'environnement déployé (ingestion réelle, worker réel,
+API réelle).
+
+\section{Résultats}
+
+\subsection{Résultats de validation}
+
+Sur le périmètre mesuré, les résultats sont les suivants :
+\begin{itemize}
+  \item la suite unitaire (59 tests) passe intégralement sans infrastructure ;
+  \item les 14 scénarios étiquetés déclenchent exactement leurs règles attendues ---
+        y compris le scénario « normal », qui ne doit déclencher \emph{aucune}
+        règle (contrôle du taux de faux positifs sur trajectoire nominale) ;
+  \item les propriétés clés du moteur de risque sont verrouillées par des tests de
+        non-régression : plafond à 100, attribution des anomalies ML à la composante
+        ML (une anomalie ML \texttt{medium} avec score continu $0{,}99$ produit
+        \texttt{rule\_component} $= 0$ et \texttt{ml\_component} $= 29{,}7$, et non
+        $43{,}7$) ;
+  \item les quatre modèles ML discriminent correctement les points normaux des
+        points anormaux sur les données de test, et l'aller-retour de sérialisation
+        préserve la calibration.
+\end{itemize}
+
+\subsection{Portée des résultats ML}
+
+Il faut le dire sans détour : les étiquettes d'entraînement et d'évaluation étant
+\emph{faibles} (dérivées des règles) et les données positionnées étant simulées, les
+métriques du module d'évaluation (précision, rappel, F1, taux de faux positifs) sont
+des \textbf{contrôles de cohérence}, pas des mesures de performance en conditions
+réelles. Aucun chiffre de précision « terrain » n'est donc revendiqué dans ce
+rapport.
+
+\section{Difficultés rencontrées et solutions}
+
+\subsection{Faux positifs de la règle \texttt{SHARP\_TURN}}
+\paragraph{Problème.} Une patrouille rectiligne aller-retour déclenche un virage de
+$180°$ à chaque demi-tour : la règle produisait du bruit sur un comportement
+parfaitement normal.
+\paragraph{Cause.} Le seuil angulaire seul ne distingue pas un demi-tour volontaire
+d'un mouvement erratique ; de plus, à l'arrêt, le cap est dominé par le bruit de
+mesure.
+\paragraph{Solution.} Trois garde-fous : seuil de vitesse minimale (0,5~m/s) sous
+lequel les changements de cap sont ignorés, intervalle minimal de calcul (0,5~s), et
+scénarios de référence conçus pour capturer le cas (demi-tours pris lentement, comme
+un vérificateur réel qui ralentit pour se retourner).
+\paragraph{Résultat.} Le scénario de patrouille normale ne déclenche plus aucune
+règle ; le contrat est verrouillé par le test d'acceptation.
+
+\subsection{Enveloppe d'entraînement trop étroite}
+\paragraph{Problème.} Un Isolation Forest entraîné sur un trafic trop homogène
+signalait comme anormal tout trafic normal légèrement différent.
+\paragraph{Cause.} Détection de nouveauté sur une distribution d'entraînement trop
+étroite : tout ce qui n'a pas été vu est « nouveau ».
+\paragraph{Solution.} Diversification des données d'entraînement synthétiques
+(cadences et vitesses variées) et relèvement du seuil de décision de la
+démonstration de $0{,}97$ à $0{,}995$.
+\paragraph{Résultat.} Le détecteur ne signale plus le trafic nominal ; la leçon est
+documentée pour l'entraînement sur données réelles.
+
+\subsection{Double comptage règles + ML}
+\paragraph{Problème.} Une anomalie émise par un modèle risquait d'être comptée deux
+fois dans le score : comme anomalie (poids de gravité) et comme score continu.
+\paragraph{Cause.} Les deux voies d'alimentation du risque convergeaient par
+addition.
+\paragraph{Solution.} Routage des anomalies \texttt{ML\_*} vers la composante ML
+exclusivement, combinaison par maximum (et non par somme) avec le score continu, et
+plafond global de 30 points.
+\paragraph{Résultat.} Propriété verrouillée par un test de non-régression dédié.
+
+\subsection{Absence de données de position réelles}
+\paragraph{Problème.} Six règles et toute la chaîne spatiale dépendent d'une
+position que le firmware n'envoie pas encore.
+\paragraph{Cause.} Le contrat de positionnement embarqué est en cours de
+développement côté matériel.
+\paragraph{Solution.} Conception \emph{dormante} : le contrat \texttt{position
+\{x, y\}} est câblé de bout en bout, les règles s'activent automatiquement à
+l'arrivée de la donnée, et un simulateur exerce l'intégralité de la chaîne en
+attendant.
+\paragraph{Résultat.} Aucune réécriture ne sera nécessaire à l'arrivée du firmware ;
+le rapport distingue partout le réel du simulé.
+
+\subsection{Dépendances ML en production}
+\paragraph{Problème.} Embarquer scikit-learn, NumPy et pandas dans l'image de
+production alourdit et fragilise le déploiement alors que les modèles ne sont pas
+encore entraînés sur données réelles.
+\paragraph{Cause.} Couplage fort entre pipeline analytique et bibliothèques ML.
+\paragraph{Solution.} Import paresseux et isolement des dépendances dans
+\texttt{requirements-ml.txt} : le c\oe{}ur analytique fonctionne sans scikit-learn, et
+l'activation ML se fait par simple montage d'un répertoire de modèles.
+\paragraph{Résultat.} Image de production inchangée ; mode « règles seules » par
+défaut, ML activable sans redéploiement du code.
+
+\subsection{Traitement continu et reprise}
+\paragraph{Problème.} Le moteur doit traiter un flux continu sans rejouer ni perdre
+de télémétrie, y compris face à des horloges d'appareils qui dérivent.
+\paragraph{Cause.} Curseur fondé sur l'horodatage appareil = pertes ou rejeux en cas
+de dérive d'horloge.
+\paragraph{Solution.} Curseur durable fondé sur l'heure d'\emph{arrivée serveur}
+(\texttt{created\_at}), persisté par lot ; état du pipeline (fenêtres, profils,
+risques, cooldowns) en singletons de processus, avec restauration des profils depuis
+MongoDB au démarrage.
+\paragraph{Résultat.} Reprise idempotente après redémarrage, sans replay
+d'historique.
+
+\section{Limites}
+\label{sec:limites}
+
+\begin{itemize}
+  \item \textbf{Données firmware} : la position continue, le RSSI et l'étiquette de
+        siège sont des contrats déclarés mais non encore alimentés par le matériel ;
+        six règles restent dormantes en production ;
+  \item \textbf{Pas de fusion de capteurs ni de filtrage} : la plateforme consomme
+        une position déjà estimée ; aucun filtre de Kalman ni fusion RSSI/BLE/UWB/IMU
+        n'est implémenté à ce stade ;
+  \item \textbf{Validation terrain} : aucun jeu de données réel étiqueté n'existe
+        encore ; les modèles n'ont été entraînés et évalués que sur des données
+        simulées à étiquettes faibles ;
+  \item \textbf{Modèles non séquentiels} : le contexte temporel est porté par des
+        caractéristiques d'ingénierie ; aucun modèle de séquence (LSTM) n'est
+        implémenté ;
+  \item \textbf{Explicabilité agnostique} : l'attribution mesure les écarts au
+        profil, pas la contribution des caractéristiques au score du modèle
+        (pas de SHAP/LIME) ;
+  \item \textbf{MLOps partiel} : ni versionnage des jeux de données, ni registre de
+        modèles horodaté, ni détection de dérive, ni ré-entraînement automatique ;
+        l'entraînement est manuel et aucun artefact de modèle n'est déployé en
+        production ;
+  \item \textbf{Corrélation mono-appareil} : le risque agrège les signaux d'un même
+        appareil dans le temps, mais aucune corrélation inter-appareils (fraude
+        collaborative) n'est implémentée ;
+  \item \textbf{Calibration des seuils} : les seuils des règles (vitesses, durées,
+        températures) sont des valeurs d'ingénierie raisonnées qui devront être
+        recalées sur des mesures de terrain.
+\end{itemize}
+
+\section{Perspectives}
+\label{sec:perspectives}
+
+\begin{enumerate}
+  \item \textbf{Collecte de données réelles} : dès l'activation du positionnement
+        firmware, constituer un jeu de données réel, y substituer progressivement des
+        étiquettes humaines (\texttt{label\_source = "human"}, déjà prévu par le
+        schéma du jeu de données) et recalibrer seuils et modèles ;
+  \item \textbf{Filtrage de Kalman} : insérer l'étage de lissage décrit en
+        section~\ref{sec:kalman} en amont des règles spatiales pour absorber le bruit
+        de mesure ;
+  \item \textbf{Auto-encodeur LSTM} : ajouter un détecteur de séquences comme
+        nouvelle sous-classe du contrat existant, pour capturer les motifs temporels
+        (fenêtres glissantes, erreur de reconstruction de séquence) ;
+  \item \textbf{Corrélation inter-appareils} : détecter les cascades d'anomalies
+        corrélées dans une même salle ou un même centre (signal RF + sortie de zone +
+        immobilité simultanées sur plusieurs dispositifs) ;
+  \item \textbf{XAI fidèle au modèle} : compléter l'attribution par écarts au profil
+        par une attribution SHAP des scores de modèles ;
+  \item \textbf{MLOps complet} : versionnage des jeux de données et des modèles,
+        détection de dérive de distribution, ré-entraînement déclenché et registre
+        auditable ;
+  \item \textbf{Jumeau numérique de production} : porter la visualisation spatiale de
+        la démonstration (plan de salle, trajectoires, zones) vers le tableau de bord
+        de production, enrichie de cartes de chaleur d'anomalies par salle et par
+        centre ;
+  \item \textbf{Optimisation edge/cloud} : évaluer le déport d'une partie de la
+        détection (règles locales, pré-filtrage) vers le dispositif lui-même.
+\end{enumerate}
+
+\section*{Conclusion}
+\addcontentsline{toc}{section}{Conclusion}
+
+La validation repose sur un principe simple : chaque comportement promis est
+verrouillé par un test --- 57 fonctions de test, 14 scénarios-contrats et un test de
+fumée bout-en-bout. Les difficultés rencontrées (faux positifs, double comptage,
+enveloppe d'entraînement, absence de données réelles) ont chacune abouti à un
+mécanisme durable plutôt qu'à un correctif ponctuel. Les limites, assumées et
+documentées, dessinent une feuille de route claire dont la collecte de données
+réelles est la clé de voûte.

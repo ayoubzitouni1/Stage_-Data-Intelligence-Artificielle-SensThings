@@ -1,0 +1,156 @@
+\chapter{Environnement et outils}
+\label{chap:outils}
+
+% Bloc « outil » : description à gauche, logo à droite (style du rapport modèle)
+\newcommand{\outil}[2]{%
+  \noindent
+  \begin{minipage}[c]{0.80\textwidth}#2\end{minipage}%
+  \hfill
+  \begin{minipage}[c]{0.16\textwidth}\centering
+    \includegraphics[width=1.55cm,height=1.55cm,keepaspectratio]{figures/logos/#1}%
+  \end{minipage}\par\vspace{6pt}}
+
+\section*{Introduction}
+\addcontentsline{toc}{section}{Introduction}
+
+Ce chapitre inventorie les outils techniques mobilisés par le projet, regroupés par
+couche : backend, données et cache, apprentissage automatique, conteneurisation et
+déploiement, observabilité, sécurité, tests et collaboration. Chaque outil est
+introduit dans un format compact associant son logo à un bref résumé. Les versions
+citées sont celles effectivement épinglées dans les fichiers de dépendances du dépôt.
+
+\section{Backend}
+
+\subsection{Python}
+\outil{python.png}{Python 3.12~\cite{python} : langage de haut niveau orienté
+services web et traitement de données. Il est le langage de tout le backend \tsh{}
+(services FastAPI, worker, simulateur, scripts utilitaires). Choisi pour son
+écosystème riche sur les charges I/O et la maîtrise existante de l'équipe technique
+de SensThings.}
+
+\subsection{FastAPI}
+\outil{fastapi.png}{FastAPI 0.115~\cite{fastapi} : framework web Python asynchrone.
+Il est le socle des quatre services du backend (ingestion, tableau de bord,
+WebSocket, worker). Choisi pour la concurrence d'entrée/sortie qui absorbe des
+milliers de dispositifs simultanés et pour la validation stricte des entrées, clé de
+la robustesse multi-locataire.}
+
+\subsection{Pydantic}
+\outil{pydantic.png}{Pydantic 2.10~\cite{pydantic} : bibliothèque de validation
+fondée sur les annotations de type. Tous les schémas d'API et les objets du domaine
+analytique (\texttt{FeatureVector}, \texttt{RiskBreakdown}, \texttt{Explanation}) en
+héritent : une même définition valide, transporte et sérialise la donnée.}
+
+\subsection{WebSocket}
+\outil{websocket.png}{WebSocket~\cite{rfc6455} : protocole bidirectionnel
+\emph{full-duplex} sur connexion TCP persistante. Il constitue le canal de diffusion
+temps réel des analyses, anomalies et notifications vers les tableaux de bord,
+alimenté par Redis \emph{pub/sub} en \emph{fan-out} localisé par pod.}
+
+\section{Base de données et cache}
+
+\subsection{MongoDB}
+\outil{mongodb.png}{MongoDB 7~\cite{mongodb} : base documentaire NoSQL hébergeant
+toutes les collections en \emph{replica set}. Le modèle documentaire épouse la
+structure variable de la télémétrie, et les index composés (\texttt{client\_id} en
+première clé) servent directement l'isolation multi-locataire.}
+
+\subsection{Beanie}
+\outil{beanie.png}{Beanie 1.27~\cite{beanie} : ODM asynchrone pour MongoDB fondé sur
+Pydantic. Une même définition valide la requête, persiste le document et sérialise
+la réponse, sans duplication entre transport et persistance.}
+
+\subsection{Redis}
+\outil{redis.png}{Redis 7~\cite{redis} : magasin de données en mémoire jouant un
+triple rôle : cache des référentiels, bus \emph{pub/sub} de l'ingestion et du worker
+vers le serveur WebSocket, et stockage des compteurs de limitation de débit et des
+jetons de rafraîchissement à expiration.}
+
+\section{Apprentissage automatique}
+
+\subsection{scikit-learn}
+\outil{sklearn.png}{scikit-learn 1.6~\cite{sklearn} : bibliothèque des quatre
+modèles de détection de nouveauté (Isolation Forest, LOF, One-Class SVM,
+auto-encodeur MLP). L'import est \emph{paresseux} : le c\oe{}ur analytique fonctionne
+sans elle (mode « règles seules »), et les dépendances ML sont absentes de l'image
+de production par défaut.}
+
+\subsection{NumPy}
+\outil{numpy.png}{NumPy : socle de calcul numérique de l'outillage d'entraînement
+hors ligne (matrices de caractéristiques). Isolé dans
+\texttt{requirements-ml.txt} avec joblib, qui assure la sérialisation des modèles
+entraînés et de leur calibration.}
+
+\subsection{pandas}
+\outil{pandas.png}{pandas : manipulation tabulaire des jeux de données construits
+par le \texttt{DatasetBuilder}, et exports CSV et Parquet (avec PyArrow) destinés à
+l'entraînement et à l'analyse hors ligne.}
+
+\section{Conteneurisation et déploiement}
+
+\subsection{Docker}
+\outil{docker.png}{Docker~\cite{docker} : une image unique multi-étages
+(\texttt{python:3.12-slim}) empaquette tout le backend ; les quatre services ne
+diffèrent que par leur commande de lancement, ce qui garantit la cohérence des
+dépendances.}
+
+\subsection{k3s (Kubernetes)}
+\outil{k3s.png}{k3s~\cite{k3s} : distribution Kubernetes légère orchestrant les
+conteneurs sur le cluster auto-hébergé (réplicas avec HPA, ingress Traefik,
+monitoring), complétée par un déploiement Azure AKS (namespace dédié, secrets,
+OIDC).}
+
+\subsection{GitHub Actions}
+\outil{githubactions.png}{GitHub Actions : chaîne CI/CD --- construction et
+publication de l'image sur GitHub Container Registry à chaque fusion sur
+\texttt{main}, puis déploiement (k3s par SSH, AKS par OIDC), plus des workflows
+d'exploitation (mise à l'échelle, arrêt/redémarrage hors périodes d'examen).}
+
+\section{Observabilité}
+
+\subsection{Prometheus}
+\outil{prometheus.png}{Prometheus : chaque service HTTP expose \texttt{/metrics}
+(compteurs d'ingestion, jauges de connexions WebSocket et d'appareils en ligne,
+compteurs de publications Redis et de cache), collectés par \emph{scraping}.}
+
+\subsection{Grafana}
+\outil{grafana.png}{Grafana : restitution des métriques sur six tableaux de bord
+prédéfinis (système, services backend, ingestion, WebSocket, base de données,
+dispositifs).}
+
+\section{Sécurité}
+
+\begin{description}
+  \item[bcrypt, python-jose, pyotp] hachage des mots de passe, jetons JWT (accès
+        15~min pour le web, 240~min pour les vérificateurs terrain,
+        rafraîchissement 7~jours) et MFA par code TOTP.
+  \item[Middlewares maison] limitation de débit adossée à Redis (verrouillage après
+        5 échecs de connexion), plafonds de taille de corps par chemin, contrôle
+        d'origine anti-CSRF, en-têtes de sécurité (HSTS, CSP), traçage par
+        \texttt{X-Request-ID}.
+\end{description}
+
+\section{Tests et collaboration}
+
+\subsection{pytest}
+\outil{pytest.png}{pytest : suite de 59 tests exécutables sans MongoDB ni Redis,
+grâce au c\oe{}ur métier pur et aux adaptateurs en mémoire ; un test d'intégration
+bout-en-bout s'active automatiquement lorsque les services sont démarrés.}
+
+\subsection{Git}
+\outil{git.png}{Git : gestion de versions distribuée de l'ensemble du code (backend,
+configuration d'infrastructure, rapport), en branches courtes revues puis
+fusionnées.}
+
+\subsection{GitHub}
+\outil{github.png}{GitHub : hébergement des dépôts, revue de code par \emph{pull
+requests}, et GitHub Container Registry pour l'image unique du backend, étiquetée
+par commit.}
+
+\section*{Conclusion}
+\addcontentsline{toc}{section}{Conclusion}
+
+L'outillage retenu privilégie la cohérence (une image, une base de code, un typage
+continu de l'API à la persistance) et la réversibilité (dépendances ML isolées,
+commutateurs de configuration). Le chapitre suivant entre dans le c\oe{}ur du projet :
+le moteur de détection d'anomalies.

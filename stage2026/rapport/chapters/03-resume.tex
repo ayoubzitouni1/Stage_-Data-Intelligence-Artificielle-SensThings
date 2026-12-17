@@ -1,0 +1,38 @@
+\chapter*{Résumé}
+\addcontentsline{toc}{chapter}{Résumé}
+\thispagestyle{plain}
+
+La surveillance à grande échelle d'un parc de dispositifs de détection
+radiofréquence ne peut reposer sur la seule vigilance humaine : à l'échelle de
+milliers d'appareils, un dispositif silencieux, un capteur en défaut ou un
+comportement anormal doivent être détectés, hiérarchisés et expliqués par le système
+lui-même.
+
+Ce rapport présente la conception et le développement de la couche d'intelligence
+analytique de la plateforme \tsh{}, développée au sein de SensThings pour exploiter
+la télémétrie remontée par les dispositifs T3~Shield déployés dans le cadre de la
+surveillance des examens nationaux. Le travail s'articule en trois étages
+complémentaires. Un \emph{moteur de détection d'anomalies déterministe}, conçu selon
+une architecture hexagonale (ports et adaptateurs), applique 13 règles explicites
+réparties en cinq familles (connectivité, mouvement, zones, qualité des données,
+comportement), avec des mécanismes de maîtrise du bruit (cooldowns, épisodes, curseur
+durable). Une \emph{plateforme analytique} extrait en continu un vecteur de 20
+caractéristiques par événement, entretient un profil comportemental par appareil
+(algorithme de Welford) et calcule un score de risque de 0 à 100 combinant règles,
+apprentissage automatique et écarts au profil, avec décroissance exponentielle et
+prévention du double comptage. Une \emph{couche d'apprentissage automatique} intègre
+quatre modèles de détection de nouveauté (Isolation Forest, Local Outlier Factor,
+One-Class SVM, auto-encodeur), calibrés par fonction de répartition empirique, et
+chaque alerte est accompagnée d'une explication factuelle fondée sur les écarts au
+profil de l'appareil.
+
+L'ensemble est intégré au backend de production (FastAPI, MongoDB, Redis,
+WebSocket), exposé par des API sécurisées, diffusé en temps réel vers les tableaux de
+bord, et validé par 60 tests automatisés réussis, un test d'intégration de 19 étapes et 14 scénarios étiquetés
+rejoués de bout en bout. Les données de positionnement étant encore simulées en
+attendant le firmware, le rapport distingue systématiquement le réel du simulé.
+
+\vspace{0.6cm}
+\noindent\textbf{Mots-clés} --- détection d'anomalies, architecture hexagonale,
+score de risque, apprentissage automatique, explicabilité.
+\clearpage

@@ -1,0 +1,304 @@
+\chapter{Intelligence artificielle : détection de nouveauté, explicabilité et MLOps}
+\label{chap:ml}
+
+\section*{Introduction}
+\addcontentsline{toc}{section}{Introduction}
+
+L'étage d'apprentissage automatique complète les règles déterministes par une
+détection de \emph{nouveauté} : apprendre la distribution du comportement normal et
+signaler ce qui s'en écarte, y compris des combinaisons de facteurs qu'aucune règle
+n'anticipe. Ce chapitre présente les quatre modèles implémentés, leur contrat commun
+(entraînement, calibration, persistance), leur intégration au pipeline, la brique
+d'explicabilité et les pratiques MLOps mises en place --- en distinguant
+systématiquement ce qui est réalisé de ce qui reste en perspective.
+
+\section{Principe directeur : un détecteur ML \emph{est} une règle}
+
+Le choix architectural central est énoncé dans le code : \og\emph{an ML detector IS a
+rule}\fg. Chaque modèle est enveloppé dans un adaptateur \texttt{MLDetectorRule} qui
+s'enregistre dans le moteur exactement comme une règle déterministe : même crochet
+\texttt{on\_event}, même cooldown de 120~s, même format d'anomalie
+(\texttt{rule\_id} = \texttt{ML\_ISOLATION\_FOREST}, \texttt{ML\_LOF}, \ldots ;
+gravité \texttt{medium}). Deux conséquences pratiques : le démarrage à froid est
+sûr --- un modèle non entraîné \emph{s'abstient} et les règles continuent de garder le
+parc --- et une exception de scoring est absorbée sans jamais interrompre le pipeline.
+
+\section{Les quatre modèles de détection de nouveauté}
+\label{sec:modeles}
+
+Les quatre modèles, tous fondés sur scikit-learn~\cite{sklearn}, consomment le même
+\texttt{FeatureVector} de 20 dimensions et sont encapsulés dans un pipeline
+\texttt{StandardScaler} + estimateur.
+
+\begin{table}[H]
+\centering
+\caption{Comparatif des quatre modèles implémentés (hyperparamètres exacts du code)}
+\label{tab:modeles}
+\footnotesize
+\begin{tabular}{@{}p{2.4cm}p{2.7cm}p{3.5cm}p{5.2cm}@{}}
+\toprule
+\textbf{Modèle} & \textbf{Estimateur} & \textbf{Hyperparamètres} & \textbf{Principe et usage} \\
+\midrule
+Isolation Forest~\cite{isolationforest} & \texttt{IsolationForest} &
+  \texttt{n\_estimators=200}, \texttt{contamination="auto"}, \texttt{random\_state=42} &
+  Isole les points par partitions aléatoires ; les anomalies s'isolent en peu de
+  coupes. Rapide, robuste en haute dimension ; modèle exercé par défaut dans la
+  démonstration. \\
+\addlinespace
+LOF~\cite{lof} & \texttt{LocalOutlierFactor} &
+  \texttt{n\_neighbors=20}, \texttt{novelty=True} &
+  Compare la densité locale d'un point à celle de ses voisins ; sensible aux
+  anomalies locales dans des régions de densités hétérogènes. \\
+\addlinespace
+One-Class SVM~\cite{ocsvm} & \texttt{OneClassSVM} &
+  \texttt{nu=0.05}, \texttt{gamma="scale"}, \texttt{kernel="rbf"} &
+  Apprend une frontière englobant le support de la distribution normale ; $\nu$
+  borne la fraction d'exemples hors frontière. Coûteux sur de grands volumes. \\
+\addlinespace
+Auto-encodeur~\cite{autoencoder} & \texttt{MLPRegressor} &
+  couches \texttt{(16, 8, 16)}, \texttt{relu}, \texttt{adam}, \texttt{max\_iter=500},
+  \texttt{random\_state=42} &
+  Apprend à reconstruire l'entrée normale ($20 \to 16 \to 8 \to 16 \to 20$) ;
+  l'erreur quadratique de reconstruction sert de score d'anomalie. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Pour l'auto-encodeur, le score brut est l'erreur quadratique moyenne de
+reconstruction dans l'espace standardisé :
+\begin{equation}
+  e(\mathbf{x}) \;=\; \frac{1}{d}\sum_{j=1}^{d}\bigl(\tilde x_j - \hat{\tilde x}_j\bigr)^2,
+  \qquad d = 20,
+  \label{eq:recon}
+\end{equation}
+où $\tilde{\mathbf{x}}$ est l'entrée standardisée et $\hat{\tilde{\mathbf{x}}}$ sa
+reconstruction. L'implémentation actuelle est une approximation \emph{sklearn-only}
+d'un auto-encodeur profond, explicitement conçue pour être remplacée plus tard par
+une implémentation PyTorch/Keras sans changer le contrat.
+
+\section{Calibration des scores par fonction de répartition empirique}
+\label{sec:calibration}
+
+Les scores bruts des quatre familles de modèles vivent sur des échelles
+incomparables. Pour les fusionner dans le moteur de risque, chaque modèle mémorise à
+l'entraînement jusqu'à 2\,000 scores bruts triés (ensemble de calibration
+$\mathcal{C}$) et normalise tout score futur par la fonction de répartition
+empirique :
+\begin{equation}
+  s_{\text{norm}}(\mathbf{x}) \;=\; \hat F_{\mathcal{C}}\bigl(r(\mathbf{x})\bigr)
+  \;=\; \frac{\bigl|\{\, c \in \mathcal{C} : c < r(\mathbf{x}) \,\}\bigr|}{|\mathcal{C}|}
+  \;\in\; [0, 1[.
+  \label{eq:ecdf}
+\end{equation}
+Un score de $0{,}97$ signifie ainsi « plus anormal que 97~\% des données
+d'entraînement », quelle que soit la famille de modèle --- condition préalable à la
+fusion de l'équation~\eqref{eq:ml}. Le seuil de déclenchement d'une anomalie ML est
+de $0{,}97$ par défaut (porté à $0{,}995$ dans la démonstration, après un retour
+d'expérience discuté au chapitre~\ref{chap:tests}).
+
+\section{Entraînement}
+
+\subsection{Régime une-classe à étiquettes faibles}
+
+L'entraînement est réalisé hors ligne par une interface en ligne de commande
+(\texttt{python -m app.services.analytics.ml.train}) à partir d'un export CSV du
+\texttt{DatasetBuilder}. Le régime est \emph{une-classe} : seules les lignes
+« normales » --- celles où aucune règle déterministe n'a déclenché
+(\texttt{anomaly\_count} $= 0$) --- servent à l'apprentissage. Ces étiquettes sont
+donc \emph{faibles} (dérivées des règles, non validées par un humain), ce qui borne
+la portée de l'évaluation : les métriques calculées contre ces étiquettes sont un
+contrôle de cohérence, pas un benchmark.
+
+\subsection{Persistance et garde de schéma}
+
+Chaque modèle est sérialisé (joblib) avec son nom, son pipeline, sa calibration et la
+liste ordonnée des noms de caractéristiques. Au chargement, si cette liste diffère du
+\texttt{FEATURE\_NAMES} courant, le modèle est \textbf{refusé} avec injonction de
+ré-entraîner : c'est la garde structurelle contre le décalage
+entraînement/inférence.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small, node distance=0.5cm,
+  n/.style={draw=t3blue, thick, fill=t3blue!8, rounded corners=3pt,
+            minimum width=5.4cm, minimum height=0.8cm, align=center},
+  arr/.style={-{Stealth}, thick}
+]
+\node[n] (d)  {\texttt{DatasetBuilder} $\rightarrow$ CSV\\(contexte + 20 features + étiquettes faibles)};
+\node[n, below=of d] (f)  {Filtre une-classe : lignes avec\\\texttt{anomaly\_count} $= 0$ ($\geq 20$ requises)};
+\node[n, below=of f] (t)  {Entraînement (4 modèles)\\\texttt{StandardScaler} + estimateur};
+\node[n, below=of t] (c)  {Calibration ECDF\\(2\,000 scores bruts triés)};
+\node[n, below=of c] (s)  {Sérialisation \texttt{<nom>.joblib}\\(+ garde de schéma \texttt{feature\_names})};
+\node[n, below=of s] (e)  {Évaluation indicative\\(précision / rappel / F1 / FPR)};
+\node[n, below=of e] (dep){Déploiement : montage du répertoire\\+ \texttt{ANOMALY\_ML\_MODELS\_DIR}};
+\draw[arr] (d) -- (f); \draw[arr] (f) -- (t); \draw[arr] (t) -- (c);
+\draw[arr] (c) -- (s); \draw[arr] (s) -- (e); \draw[arr] (e) -- (dep);
+\end{tikzpicture}
+\caption{Pipeline d'entraînement et de mise en service des modèles ML}
+\label{fig:pipeline-ml}
+\end{figure}
+
+\section{Explicabilité des alertes (XAI)}
+\label{sec:xai}
+
+\subsection{Approche retenue : attribution par écarts au profil}
+
+Dans un contexte institutionnel, une alerte inexplicable est une alerte inutilisable.
+La brique d'explicabilité (\texttt{Explainer}) répond à la question « pourquoi cette
+alerte a-t-elle été générée ? » en combinant deux sources d'évidence, sans dépendance
+à SHAP ni à LIME (choix assumé et documenté dans le code --- voir la
+section~\ref{sec:xai-limites}) :
+
+\begin{enumerate}
+  \item \textbf{Évidence de la règle} : le message de l'anomalie (poids $1{,}0$) et
+        chaque détail scalaire de l'anomalie (poids $0{,}7$), par exemple
+        \texttt{speed\_mps = 4.2} pour une vitesse anormale ;
+  \item \textbf{Évidence du profil} : chaque écart significatif au profil de
+        l'appareil ($|z| \geq 2$, profil mature de $\geq 30$ événements), pondéré par
+        \begin{equation}
+          w(z) = \frac{\min(|z|,\, 6)}{6}
+          \qquad (z = 2 \rightarrow 0{,}33 ;\; |z| \geq 6 \rightarrow 1{,}0),
+        \end{equation}
+        et verbalisé en français : \og vitesse (m/s) : 4,2 --- habitude de cet appareil
+        0,8 $\pm$ 0,3 ($|z| = 11{,}3$)\fg.
+\end{enumerate}
+
+Les facteurs sont triés par poids décroissant et tronqués à 6 ; le résumé concatène
+le message de la règle et les deux écarts dominants. Cette attribution est
+\emph{agnostique du modèle} : elle fonctionne à l'identique pour les quatre familles
+de détecteurs puisqu'ils partagent le même vecteur d'entrée.
+
+\subsection{Exemple de résultat}
+
+Pour une anomalie \texttt{ML\_ISOLATION\_FOREST} sur un appareil au profil mature,
+l'explication produite a la forme suivante (structure exacte du modèle
+\texttt{Explanation}) :
+
+\begin{lstlisting}[language=Python, caption={Structure d'une explication produite par l'\texttt{Explainer}}, label={lst:xai}]
+Explanation(
+  anomaly_id="...", rule_id="ML_ISOLATION_FOREST", device_id="DEV-042",
+  summary="Score d'anomalie 0.982 (seuil 0.97) - vitesse (m/s): 4.2 "
+          "- habitude de cet appareil 0.8 +/- 0.3 (|z|=11.3) ; "
+          "intervalle (s): 210.0 - habitude 30.1 +/- 4.9 (|z|=36.7)",
+  factors=[
+    ExplanationFactor(source="rule",    factor="message",
+                      detail="Score d'anomalie 0.982 (seuil 0.97)", weight=1.0),
+    ExplanationFactor(source="profile", factor="speed_mps",
+                      detail="vitesse (m/s): 4.2 - habitude 0.8 +/- 0.3", weight=1.0),
+    ExplanationFactor(source="rule",    factor="score",
+                      detail="score = 0.9821", weight=0.7),
+  ],
+  feature_snapshot={"speed_mps": 4.2, "gap_s": 210.0, ...},
+)
+\end{lstlisting}
+
+Le résumé de l'explication est injecté dans le détail de l'anomalie publiée sur
+Redis, et donc visible en temps réel sur le tableau de bord et dans la chronologie
+de l'appareil.
+
+\subsection{Limites de l'approche}
+\label{sec:xai-limites}
+
+Cette attribution mesure l'écart au \emph{profil de l'appareil}, pas la contribution
+de chaque caractéristique au \emph{score du modèle} : l'explication est identique
+quel que soit le modèle ayant déclenché. Une attribution fidèle au modèle
+(SHAP~\cite{shap}, LIME~\cite{lime}) est une perspective identifiée, qui suppose
+d'accepter les dépendances et le coût de calcul associés.
+
+\section{Pratiques MLOps}
+\label{sec:mlops}
+
+\subsection{Ce qui est en place}
+
+\begin{itemize}
+  \item \textbf{Construction du jeu de données} : le \texttt{DatasetBuilder}
+        accumule (mémoire bornée à 100\,000 lignes, éviction des plus anciennes) le
+        contexte, les 20 caractéristiques et les étiquettes faibles
+        (\texttt{anomaly\_rules}, \texttt{anomaly\_count}, \texttt{max\_severity},
+        \texttt{label\_source} $\in$ \{\texttt{rules}, \texttt{human},
+        \texttt{none}\}), avec export CSV et Parquet ;
+  \item \textbf{Convention de registre} : les modèles sont découverts par convention
+        de nommage (\texttt{<nom>.joblib}) dans le répertoire
+        \texttt{ANOMALY\_ML\_MODELS\_DIR} ; un chargement défaillant est journalisé
+        et ignoré (repli « règles seules ») ;
+  \item \textbf{Garde de schéma} : refus de charger un modèle dont la liste de
+        caractéristiques diffère de celle du code (protection contre le
+        \emph{training/serving skew}) ;
+  \item \textbf{Évaluation} : module d'évaluation calculant précision, rappel, F1 et
+        taux de faux positifs, à la fois contre les étiquettes faibles
+        (\texttt{evaluate\_model}) et contre les 14 scénarios étiquetés
+        (\texttt{evaluate\_scenarios}) ;
+  \item \textbf{Suivi en production} : la composante ML et les derniers scores par
+        modèle sont persistés dans chaque instantané de risque
+        (collection \texttt{device\_risk}) et exposés par l'API.
+\end{itemize}
+
+\subsection{Ce qui reste en perspective}
+
+En l'état, le versionnage des jeux de données, le versionnage horodaté des modèles
+(registre au-delà de la convention de fichiers), la détection de dérive
+(\emph{concept drift}~\cite{conceptdrift}) et le ré-entraînement automatique
+\textbf{ne sont pas implémentés} : l'entraînement est une opération manuelle hors
+ligne, et aucun artefact de modèle n'est embarqué dans l'image de production (les
+dépendances ML elles-mêmes en sont absentes par défaut). Ces chantiers, ainsi que la
+boucle complète illustrée en figure~\ref{fig:mlops}, constituent la feuille de route
+MLOps~\cite{sculley}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  n/.style={draw=t3blue, thick, fill=t3blue!8, rounded corners=3pt,
+            minimum width=2.9cm, minimum height=0.8cm, align=center},
+  p/.style={draw=t3gray, dashed, thick, fill=t3gray!6, rounded corners=3pt,
+            minimum width=2.9cm, minimum height=0.8cm, align=center},
+  arr/.style={-{Stealth}, thick}
+]
+\node[n] (d)  at (0,0)    {Jeu de données\\(CSV / Parquet)};
+\node[n] (t)  at (3.6,0)  {Entraînement\\(CLI hors ligne)};
+\node[n] (e)  at (7.2,0)  {Évaluation\\(P / R / F1 / FPR)};
+\node[n] (r)  at (10.8,0) {Registre\\(\texttt{*.joblib})};
+\node[n] (dep) at (10.8,-2) {Déploiement\\(montage + env)};
+\node[n] (m)  at (7.2,-2) {Suivi en prod\\(\texttt{device\_risk})};
+\node[p] (dr) at (3.6,-2) {Détection de dérive\\\emph{(perspective)}};
+\node[p] (rt) at (0,-2)   {Ré-entraînement\\\emph{(perspective)}};
+\draw[arr] (d) -- (t);
+\draw[arr] (t) -- (e);
+\draw[arr] (e) -- (r);
+\draw[arr] (r) -- (dep);
+\draw[arr] (dep) -- (m);
+\draw[arr] (m) -- (dr);
+\draw[arr] (dr) -- (rt);
+\draw[arr] (rt) -- (d);
+\end{tikzpicture}
+\caption{Boucle MLOps : les étapes en pointillés (dérive, ré-entraînement automatique) sont des perspectives}
+\label{fig:mlops}
+\end{figure}
+
+\section{Perspective : auto-encodeur LSTM}
+\label{sec:lstm}
+
+Le contexte temporel est aujourd'hui injecté sous forme de caractéristiques
+d'ingénierie (\texttt{gap\_s}, \texttt{stillness\_s}, \texttt{accel\_mps2},
+statistiques glissantes) : les modèles restent \emph{non séquentiels}, chaque
+événement étant scoré indépendamment. Un auto-encodeur LSTM~\cite{lstm} --- encodant
+des fenêtres glissantes d'événements en une représentation latente, puis les
+reconstruisant, l'erreur de reconstruction servant de score de séquence --- capturerait
+des motifs temporels que le vecteur instantané ne peut exprimer (dérives lentes,
+cycles anormaux). Cette évolution est explicitement anticipée dans le code (le
+détecteur de base documente \og\emph{Future models (Isolation Forest, LSTM
+autoencoder, \ldots) subclass BaseMLDetector}\fg) : elle se réduirait à une nouvelle
+sous-classe du contrat existant, sans toucher au moteur ni au risque. Elle est
+détaillée dans les perspectives du chapitre~\ref{chap:tests}.
+
+\section*{Conclusion}
+\addcontentsline{toc}{section}{Conclusion}
+
+L'étage d'IA de \tsh{} repose sur un principe de subordination contrôlée : les
+modèles enrichissent les règles sans jamais pouvoir les dominer (plafond de 30 points
+sur 100), s'abstiennent en cas de doute et échouent silencieusement plutôt que de
+casser le pipeline. La calibration par fonction de répartition rend leurs scores
+comparables, la garde de schéma protège la cohérence entraînement/inférence, et
+chaque alerte reste explicable par les habitudes propres de l'appareil. Le chapitre
+suivant présente l'intégration de l'ensemble dans le backend de production.

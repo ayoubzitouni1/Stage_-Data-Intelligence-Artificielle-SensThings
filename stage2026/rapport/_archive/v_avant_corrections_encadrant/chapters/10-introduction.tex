@@ -1,0 +1,74 @@
+\chapter*{Introduction générale}
+\addcontentsline{toc}{chapter}{Introduction générale}
+\markboth{Introduction générale}{}
+
+\section*{Contexte général}
+
+La digitalisation croissante des activités institutionnelles s'accompagne d'un besoin
+accru de contrôle, de transparence et de fiabilité des processus. Au Maroc, la
+surveillance des examens nationaux s'appuie désormais sur un parc de dispositifs de
+détection radiofréquence T3~Shield, conçus par SensThings et déployés à l'échelle des
+douze régions du Royaume. Chacun de ces dispositifs remonte en continu vers une
+plateforme cloud ses analyses radiofréquence et ses signaux de vie : état matériel,
+état applicatif, état du récepteur SDR, niveau de batterie, ressources système.
+
+Collecter cette télémétrie ne suffit pas. À l'échelle de milliers d'appareils, la
+question n'est plus « les données arrivent-elles ? » mais « que signifient-elles ? » :
+quel appareil est silencieux, lequel se comporte anormalement, lequel mérite
+l'attention immédiate d'un superviseur --- et surtout, \emph{pourquoi} ?
+
+\section*{Problématique abordée}
+
+La plateforme \tsh{} disposait d'une chaîne complète de collecte, de restitution et de
+diffusion temps réel, mais d'aucune capacité d'interprétation : pas de détection
+automatique des situations anormales, pas de mémoire du comportement habituel de
+chaque appareil, pas d'indicateur synthétique de risque, et pas de mécanisme
+d'explication des alertes. Ce constat soulève plusieurs questions : comment détecter
+automatiquement les anomalies d'un parc hétérogène sans noyer les superviseurs sous
+les faux positifs ? Comment apprendre le comportement \emph{propre} à chaque appareil
+avec une mémoire bornée ? Comment combiner des règles déterministes et des modèles
+d'apprentissage automatique sans double comptage ni perte de contrôle ? Et comment
+garantir que chaque alerte reste explicable et auditable dans un contexte
+institutionnel ?
+
+\section*{Solution développée}
+
+Pour répondre à ces questions, nous avons conçu et développé un système intelligent
+de détection d'anomalies intégré à la plateforme : un moteur de 13 règles
+déterministes bâti sur une architecture hexagonale, une plateforme analytique
+(vecteur de 20 caractéristiques, profils comportementaux par l'algorithme de Welford,
+moteur de risque 0--100 à décroissance exponentielle), une couche d'apprentissage
+automatique à quatre modèles de détection de nouveauté avec calibration par fonction
+de répartition empirique, une brique d'explicabilité par écarts au profil, ainsi que
+l'intégration complète au backend de production : worker périodique, API sécurisées,
+diffusion temps réel par Redis et WebSocket, simulateur de trafic et suite de tests
+automatisés adossée à 14 scénarios étiquetés.
+
+\section*{Plan du rapport}
+
+Le présent rapport s'organise en quatre chapitres, encadrés par cette introduction et
+une conclusion générale.
+
+Le \textbf{chapitre 1} présente l'organisme d'accueil SensThings et le contexte du
+projet : le produit T3~Shield, le fonctionnement général du système, l'étude de
+l'existant, la problématique, les objectifs, les contraintes et la conduite du
+projet.
+
+Le \textbf{chapitre 2} expose l'analyse et la conception : spécification des besoins,
+acteurs, diagrammes de cas d'utilisation et de séquence, architectures conceptuelle
+et logique, modèle de données, et conception du moteur d'anomalies et de la
+plateforme analytique.
+
+Le \textbf{chapitre 3} présente l'étude technique : environnement de développement,
+technologies utilisées, et architectures technique, backend, moteur d'anomalies,
+analytics/ML et temps réel.
+
+Le \textbf{chapitre 4}, c\oe{}ur du rapport, détaille la mise en \oe{}uvre : moteur de
+détection, plateforme analytique, moteur de risque, apprentissage automatique,
+explicabilité, intégration backend, démonstration visuelle du système à travers ses
+interfaces réelles, tests et validation, difficultés rencontrées et résultats
+obtenus.
+
+La conclusion générale synthétise les contributions, en dresse les limites et ouvre
+les perspectives.
+\clearpage

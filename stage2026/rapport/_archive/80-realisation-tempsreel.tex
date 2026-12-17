@@ -1,0 +1,332 @@
+\chapter{Réalisation : intégration, API et temps réel}
+\label{chap:realisation}
+
+\section*{Introduction}
+\addcontentsline{toc}{section}{Introduction}
+
+Ce chapitre décrit l'intégration de la couche d'intelligence dans le backend de
+production : l'exécution dans le service worker, l'exposition par les API,
+la diffusion temps réel, la sécurité transversale, la visualisation et le simulateur
+qui permet d'exercer l'ensemble sans matériel.
+
+\section{Les quatre services et les traitements de fond}
+
+Le backend s'exécute en quatre services issus de la même image Docker : l'API
+d'ingestion, l'API du tableau de bord, le serveur WebSocket et le worker. Ce dernier
+orchestre quatre boucles périodiques asynchrones, résumées dans le
+tableau~\ref{tab:workers} ; chacune est isolée (une exception journalisée ne tue
+jamais la boucle) et l'arrêt est propre (signaux SIGINT/SIGTERM).
+
+\begin{table}[H]
+\centering
+\caption{Les quatre traitements de fond du service worker}
+\label{tab:workers}
+\small
+\begin{tabular}{@{}llp{7.8cm}@{}}
+\toprule
+\textbf{Job} & \textbf{Intervalle} & \textbf{Rôle} \\
+\midrule
+\texttt{device\_monitor} & 30 s & Détection des appareils hors ligne (dernier heartbeat $>$ 360 s) ; publie \texttt{device.offline} et met à jour le cache Redis \\
+\texttt{export\_processor} & 5 s & Génération asynchrone des exports (CSV/Excel), lien de téléchargement à expiration 1 h \\
+\texttt{notifications} & 15 min\textsuperscript{*} & Regroupement des détections par unité organisationnelle et création des notifications superviseurs (curseur durable) \\
+\texttt{anomaly\_engine} & 30 s & Moteur d'anomalies + pipeline analytique : consommation des heartbeats par lots de 500, règles + ML + profils + risque + explications, persistance et publication \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+{\footnotesize \textsuperscript{*}~configurable ; abaissé à 1 min en environnement de développement.}
+\end{table}
+
+\section{Pipeline temps réel}
+\label{sec:tempsreel}
+
+\subsection{Architecture de diffusion}
+
+La diffusion suit un schéma \emph{publish/subscribe} découplé : les producteurs (API
+d'ingestion, workers) publient sur des canaux Redis ; chaque pod WebSocket maintient
+\textbf{un seul abonnement} par motif de canal (et non un par connexion) puis
+distribue localement aux connexions éligibles (\emph{fan-out} localisé).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small, node distance=0.5cm,
+  n/.style={draw=t3blue, thick, fill=t3blue!8, rounded corners=3pt,
+            minimum width=6.2cm, minimum height=0.8cm, align=center},
+  arr/.style={-{Stealth}, thick}
+]
+\node[n] (d)  {Dispositif T3-Shield (heartbeat, analyse)};
+\node[n, below=of d] (i)  {API d'ingestion / worker anomalies};
+\node[n, below=of i] (r)  {Redis Pub/Sub\\\texttt{analyses:*} $\cdot$ \texttt{devices:*} $\cdot$ \texttt{sessions:*} $\cdot$ \texttt{notifications:*}};
+\node[n, below=of r] (w)  {Serveur WebSocket\\1 abonnement par pod, fan-out par périmètre};
+\node[n, below=of w] (u)  {Tableau de bord superviseur\\(carte des risques, flux d'anomalies)};
+\draw[arr] (d) -- (i);
+\draw[arr] (i) -- (r);
+\draw[arr] (r) -- (w);
+\draw[arr] (w) -- (u);
+\end{tikzpicture}
+\caption{Pipeline temps réel : de l'appareil au tableau de bord}
+\label{fig:tempsreel}
+\end{figure}
+
+\subsection{Canaux et événements}
+
+\begin{table}[H]
+\centering
+\caption{Canaux Redis et types d'événements réellement émis}
+\label{tab:events}
+\small
+\begin{tabular}{@{}lp{9.2cm}@{}}
+\toprule
+\textbf{Canal Redis} & \textbf{Types d'événements (chaînes exactes)} \\
+\midrule
+\texttt{analyses:\{client\}:\{org\_unit\}} & \texttt{analysis.new} --- nouvelle analyse (générale ou individuelle) ; les analyses propres (sans détection) ne sont pas publiées \\
+\texttt{devices:\{client\}} & \texttt{device.online}, \texttt{device.offline}, \texttt{device.anomaly} --- l'anomalie réutilise volontairement ce canal pour hériter du cloisonnement existant \\
+\texttt{sessions:\{client\}} & \texttt{session.update} --- création/évolution d'une session de salle \\
+\texttt{notifications:\{client\}:\{user\}} & \texttt{notification.new} --- notification ciblée par utilisateur \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Messages générés localement par le serveur WebSocket :}} \\
+\multicolumn{2}{@{}l}{\texttt{connected}, \texttt{ping} (toutes les 30 s), \texttt{subscribed}, \texttt{unsubscribed}, \texttt{error}} \\
+\multicolumn{2}{@{}l}{\emph{Messages acceptés du client :} \texttt{pong}, \texttt{subscribe}, \texttt{unsubscribe}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Cloisonnement et robustesse}
+
+Chaque connexion WebSocket est authentifiée par JWT (cookie ou paramètre de
+requête) ; son périmètre --- client et sous-arbre d'unités organisationnelles --- est
+résolu à la connexion. Un message n'est délivré qu'aux connexions dont le périmètre
+contient l'unité concernée. Un \emph{pinger} central unique gère toutes les
+connexions : ping toutes les 30~s, fermeture sur absence de \texttt{pong} (60~s),
+re-validation du jeton (fermeture \texttt{4001 TOKEN\_EXPIRED} à expiration) et
+fermeture des envois excédant 2~s. Les champs techniques des détections
+(fréquence, puissance, bande) sont retirés défensivement avant diffusion.
+
+\section{Interfaces de programmation (API)}
+\label{sec:api}
+
+L'inventaire ci-dessous recense les routes réellement exposées par les trois
+services HTTP. Les routes du tableau de bord sont protégées par permission
+(décorateur \texttt{require\_permission}) et bornées au client et au sous-arbre de
+l'utilisateur.
+
+\subsection{API d'ingestion}
+
+{\footnotesize
+\begin{longtable}{@{}L{1.6cm}L{3.4cm}L{9.2cm}@{}}
+\caption{Routes de l'API d'ingestion (préfixe \texttt{/api/v1/ingest})}
+\label{tab:api-ingestion}\\
+\toprule
+\textbf{Méthode} & \textbf{Endpoint} & \textbf{Description} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Méthode} & \textbf{Endpoint} & \textbf{Description} \\
+\midrule
+\endhead
+POST & \texttt{/auth/login} & Connexion des vérificateurs (application mobile), limitée en débit \\
+POST & \texttt{/heartbeat} & Réception d'un signal de vie ; persiste, met à jour le cache, publie \texttt{device.online} \\
+POST & \texttt{/general} & Analyse générale d'une salle ; résout/crée la session, publie \texttt{analysis.new} \\
+POST & \texttt{/individual} & Analyses individuelles (par table) rattachées à une analyse générale \\
+POST & \texttt{/device-setup} & Association appareil $\leftrightarrow$ centre du vérificateur (+ version firmware) \\
+GET & \texttt{/config} & Référentiels pour l'application mobile (unités, examens, motifs, types, opérateurs) \\
+GET & \texttt{/session} & Lecture d'une session de salle \\
+GET & \texttt{/app-settings} & Paramètres de l'application mobile (fusion défauts + client) \\
+GET & \texttt{/health} & Sonde de santé du service \\
+GET & \texttt{/metrics}\textsuperscript{*} & Exposition Prometheus (\textsuperscript{*}hors préfixe) \\
+\bottomrule
+\end{longtable}
+}
+
+\subsection{API du tableau de bord}
+
+{\footnotesize
+\begin{longtable}{@{}L{1.7cm}L{5.0cm}L{7.5cm}@{}}
+\caption{Routes de l'API du tableau de bord (préfixe \texttt{/api/v1})}
+\label{tab:api-dashboard}\\
+\toprule
+\textbf{Méthode} & \textbf{Endpoint} & \textbf{Description} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Méthode} & \textbf{Endpoint} & \textbf{Description} \\
+\midrule
+\endhead
+\midrule
+\multicolumn{3}{r}{\footnotesize\itshape suite page suivante}\\
+\endfoot
+\bottomrule
+\endlastfoot
+\multicolumn{3}{@{}l}{\emph{Authentification}} \\
+POST & \texttt{/auth/login} & Connexion mot de passe ; enclenche le parcours MFA (TOTP) \\
+POST & \texttt{/auth/mfa/verify} & Vérification du code TOTP (session MFA de 300 s) \\
+POST & \texttt{/auth/refresh} & Rotation du jeton de rafraîchissement (usage unique) \\
+POST & \texttt{/auth/logout} & Déconnexion et purge des cookies \\
+GET & \texttt{/auth/me} & Profil, rôle et permissions de l'utilisateur courant \\
+POST & \texttt{/auth/impersonate} & Superadmin : agir au nom d'un client \\
+POST & \texttt{/auth/stop-impersonate} & Fin d'impersonation \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Anomalies et analytique (couche développée dans ce projet)}} \\
+GET & \texttt{/anomalies/rules} & Catalogue statique des 13 règles (filtres/légende de l'interface) \\
+GET & \texttt{/anomalies} & Liste paginée et filtrée (appareil, unité, gravité, statut, famille, dates) \\
+PATCH & \texttt{/anomalies/\{id\}} & Accusé de réception / résolution (journal d'audit) \\
+GET & \texttt{/analytics/risk} & Instantanés de risque, du plus élevé au plus faible \\
+GET & \texttt{/analytics/risk/\{device\}} & Décomposition complète du risque d'un appareil \\
+GET & \texttt{/analytics/profile/\{device\}} & Profil comportemental (baselines par caractéristique) \\
+GET & \texttt{/analytics/timeline/\{device\}} & Chronologie fusionnée (heartbeats + anomalies + explications) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Analyses}} \\
+GET & \texttt{/analyses/} & Liste paginée et filtrée des analyses \\
+GET & \texttt{/analyses/\{id\}} & Détail d'une analyse générale \\
+GET & \texttt{/analyses/\{id\}/individuals} & Analyses individuelles rattachées \\
+GET & \texttt{/analyses/\{id\}/dependencies} & Impact d'une suppression \\
+DELETE & \texttt{/analyses/\{id\}} & Suppression en cascade \\
+DELETE & \texttt{/analyses/\{id\}/individuals/\{iid\}} & Suppression d'une analyse individuelle \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Statistiques}} \\
+GET & \texttt{/stats} & Statistiques agrégées multicritères (cache Redis) \\
+GET & \texttt{/stats/minister-kpis} & Alias des indicateurs ministériels \\
+GET & \texttt{/stats/utilization/export} & Export de l'utilisation des centres \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Appareils et mobilité}} \\
+GET & \texttt{/devices/status} & Compteurs total / en ligne / dysfonctionnement / hors ligne \\
+GET & \texttt{/devices/} & Liste paginée avec recherche multichamps \\
+GET & \texttt{/devices/\{id\}} & Détail d'un appareil \\
+GET & \texttt{/devices/\{id\}/heartbeats} & Historique des heartbeats \\
+GET & \texttt{/devices/export} & Export Excel du parc \\
+GET & \texttt{/devices/heartbeats/export} & Export des heartbeats (tous appareils) \\
+GET & \texttt{/devices/\{id\}/heartbeats/export} & Export des heartbeats (un appareil) \\
+CRUD & \texttt{/devices/\ldots} & Création, mise à jour, dépendances, suppression \\
+GET & \texttt{/devices/mobility/summary} & Synthèse de mobilité par fenêtres de 30 min \\
+GET & \texttt{/devices/mobility/timeline} & Chronologie de mobilité \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Référentiels (examens, créneaux, unités, motifs de salles)}} \\
+CRUD & \texttt{/exams\ldots} & CRUD examens + dépendances (6 routes) \\
+CRUD & \texttt{/exams/\{id\}/slots\ldots} & CRUD créneaux + centres + import/export Excel (11 routes) \\
+CRUD & \texttt{/org-units\ldots} & Arbre organisationnel, CRUD + dépendances (6 routes) \\
+CRUD & \texttt{/classroom-patterns\ldots} & Motifs de nommage des salles (4 routes) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Comptes et administration}} \\
+CRUD & \texttt{/users\ldots} & CRUD superviseurs + réinitialisation MFA (7 routes) \\
+CRUD & \texttt{/verificators\ldots} & CRUD vérificateurs (6 routes) \\
+CRUD & \texttt{/clients\ldots} & CRUD locataires + import/export d'appareils par client (8 routes) \\
+GET & \texttt{/roles/} & Liste des rôles et permissions \\
+CRUD & \texttt{/app-settings\ldots} & Paramètres applicatifs du locataire (4 routes) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Opérations Excel transverses}} \\
+GET & \texttt{/\{entity\}/template} & Modèle Excel d'import (fr/en/ar) \\
+POST & \texttt{/\{entity\}/import} & Imports en masse (examens, unités, appareils, utilisateurs, vérificateurs) \\
+GET & \texttt{/\{entity\}/export} & Exports filtrés (examens, utilisateurs, vérificateurs) \\
+GET & \texttt{/reports/export} & Export des analyses (XLSX en flux) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Notifications et audit}} \\
+GET & \texttt{/notifications/} & Notifications de l'utilisateur (paginées, filtre non-lues) \\
+GET & \texttt{/notifications/unread-count} & Compteur de non-lues \\
+PATCH & \texttt{/notifications/\{id\}/read} & Marquage lu \\
+POST & \texttt{/notifications/read-all} & Tout marquer lu \\
+GET & \texttt{/audit-logs/} & Journal d'audit (lecture seule, recherche multicritère) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Infrastructure}} \\
+GET & \texttt{/health} & Sonde de santé \\
+GET & \texttt{/metrics}\textsuperscript{*} & Exposition Prometheus (\textsuperscript{*}hors préfixe) \\
+GET & \texttt{/}\textsuperscript{*} & Interface superviseur autonome (HTML embarqué) \\
+\end{longtable}
+}
+
+\subsection{Serveur WebSocket}
+
+\begin{table}[H]
+\centering
+\caption{Routes du serveur WebSocket}
+\label{tab:api-ws}
+\small
+\begin{tabular}{@{}llp{7.4cm}@{}}
+\toprule
+\textbf{Méthode} & \textbf{Endpoint} & \textbf{Description} \\
+\midrule
+WS & \texttt{/ws/analyses} & Unique point de connexion temps réel (JWT requis) \\
+GET & \texttt{/ws/health} & Sonde de santé \\
+GET & \texttt{/metrics} & Exposition Prometheus \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Sécurité transversale}
+
+Au-delà des permissions par route, quatre middlewares protègent les trois services
+HTTP : traçage par \texttt{X-Request-ID}, en-têtes de sécurité (HSTS, CSP,
+\texttt{X-Frame-Options}), contrôle d'origine anti-CSRF sur les méthodes mutatives,
+et plafonds de taille de corps par chemin (256~Ko pour l'ingestion, 10~Mo pour les
+imports, 1~Mo par défaut) résistants au transfert \emph{chunked}. La limitation de
+débit adossée à Redis verrouille un compte après 5 échecs de connexion (900~s) et
+borne les vérifications MFA et les appels d'API. Les jetons d'accès expirent en
+15~min (240~min pour les vérificateurs terrain) et les rafraîchissements, à usage
+unique, en 7~jours.
+
+\section{Visualisation}
+\label{sec:visualisation}
+
+\subsection{Interface superviseur de production}
+
+L'API du tableau de bord sert une interface superviseur autonome (HTML embarqué,
+sans dépendance externe) : indicateur de risque maximal, jauges de risque par
+appareil alimentées par \texttt{/analytics/risk}, tableaux des appareils et des
+analyses, répartition par gravité et flux temps réel WebSocket. Elle ne comporte pas
+de visualisation spatiale.
+
+\subsection{Plan de salle de démonstration (données simulées)}
+
+Le serveur de démonstration embarque une visualisation spatiale complète --- précurseur
+d'un futur jumeau numérique de la salle : un canevas 2D à l'échelle
+(26~px/m, salle de $30 \times 15$~m) affichant les polygones de zones (autorisées en
+vert, interdites en rouge), les traînées de trajectoire par appareil (60 derniers
+points), les barres de risque en direct, le flux d'anomalies avec dépliage des
+facteurs d'explication, et la chronologie par appareil. \textbf{Toutes les données de
+cette vue sont simulées} (scénarios étiquetés) ; un jumeau numérique de production ---
+salle réelle, appareils réels, cartes de chaleur d'anomalies --- est une perspective
+qui suppose le positionnement firmware (section~\ref{sec:localisation}).
+
+\section{Simulateur de trafic}
+\label{sec:simulateur}
+
+Deux outils permettent d'exercer la plateforme sans matériel, en passant par la
+\emph{vraie} API d'ingestion :
+
+\begin{itemize}
+  \item \textbf{Simulateur continu} : rejoue une journée d'examen réaliste pour tout
+        le parc enregistré --- détections RF aléatoires par technologie (plages de
+        fréquences 2G/3G/4G/5G/WiFi/Bluetooth, puissances de $-80$ à $-40$~dBm),
+        heartbeats avec décharge de batterie monotone et défauts probabilistes
+        (5~\% de statuts matériels dégradés, 3~\% d'erreurs SDR), sessions de salles
+        et analyses individuelles. Il n'envoie \emph{pas} de position : il exerce
+        les règles fondées sur les heartbeats, à l'image du firmware actuel ;
+  \item \textbf{Rejoueur de scénarios} : rejoue 13 des 14 scénarios étiquetés
+        (celui des données manquantes est incompatible avec le schéma d'ingestion,
+        qui exige le niveau de batterie)
+        (dont les trajectoires positionnées) à travers l'API d'ingestion réelle,
+        attend le passage du worker, puis compare les anomalies détectées aux règles
+        attendues (PASS/FAIL) --- un test d'acceptation de bout en bout contre
+        l'environnement déployé.
+\end{itemize}
+
+\section{Déploiement}
+
+Le déploiement est industrialisé par GitHub Actions : à chaque fusion sur
+\texttt{main}, l'image unique est construite et publiée sur GitHub Container
+Registry (étiquetée \texttt{latest} et par commit), puis déployée sur deux cibles ---
+un cluster k3s auto-hébergé (réplicas avec HPA : ingestion 8--16, tableau de bord
+6--18, WebSocket 2--8, worker singleton ; ingress Traefik ; monitoring
+Prometheus/Grafana/node-exporter ; MongoDB en replica set) et un cluster Azure AKS
+(authentification OIDC, liste blanche temporaire de l'IP du runner sur l'API
+server). Des workflows d'exploitation pilotent la mise à l'échelle et
+l'arrêt/redémarrage de l'environnement Azure hors périodes d'examen.
+
+\section*{Conclusion}
+\addcontentsline{toc}{section}{Conclusion}
+
+La couche d'intelligence est pleinement intégrée à la plateforme : exécutée par le
+worker, exposée par des API protégées par permissions et périmètres, diffusée en
+temps réel avec un cloisonnement strict, observable par Prometheus, et exerçable de
+bout en bout par le simulateur. Le chapitre suivant en présente la validation, les
+résultats et les limites.
